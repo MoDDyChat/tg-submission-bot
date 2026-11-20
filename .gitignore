@@ -34,3 +34,6 @@ config/rules.txt
 .ai-pipeline.toml
 docker-compose.test.yml
 scripts/testenv/
+
+# stack-deploy config: internal host layout, kept local (public repo)
+.deploy.toml
