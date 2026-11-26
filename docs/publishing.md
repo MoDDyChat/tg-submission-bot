@@ -4,16 +4,19 @@
 
 **Architecture:** APScheduler (MemoryJobStore) + PostgreSQL as source of truth.
 
+- Jobs live only in the in-memory jobstore and are rebuilt from `publications` on every start (`recover_scheduled_jobs`). Nothing persists the job args, so their positional shape may change between releases without a migration shim — a running deploy never resumes a job with an argument list from an older release.
 - Publish time is stored in UTC (converted from the moderator's local timezone on input)
 - On scheduling: a record in `publications` is created/updated + an APScheduler job with `trigger="date"` (`replace_existing=True`)
 - On rescheduling: the old APScheduler job is cancelled first (`cancel_scheduled`), then the publication is updated in the DB, then a new job is created. This eliminates the race condition between the old job and the DB update
 - On unscheduling: the APScheduler job is cancelled (`cancel_scheduled`), the publication is deleted, status → pending
 - On bot restart:
   1. `SELECT * FROM publications WHERE published_at IS NULL`
-  2. `publish_at > NOW()` → the APScheduler job is recreated
-  3. `publish_at <= NOW()` → immediate publication (missed during downtime), if the overdue time doesn't exceed 24 hours
-  4. All datetimes are normalized to UTC before comparison
+  2. Rows with `dead_at IS NOT NULL` are skipped outright: a dead row is either >24h overdue (already reported) or in an unknown publish state where the post may already be in the channel — re-scheduling either could post twice. `reschedule_publication` clears `dead_at`, so a moderator can still bring one back explicitly
+  3. `publish_at > NOW()` → the APScheduler job is recreated
+  4. `publish_at <= NOW()` → immediate publication (missed during downtime), if the overdue time doesn't exceed 24 hours
+  5. All datetimes are normalized to UTC before comparison
 - Publications overdue by more than 24 hours are skipped with a warning in the logs and require manual review by a moderator
+- The recovery log line reports all four counters (recovered, overdue-immediate, newly marked dead, dead rows skipped)
 
 ---
 
@@ -39,11 +42,12 @@
 
 ## Dead publications
 
-`recover_scheduled_jobs` (called once on every bot startup) is also where an overdue publication gets marked **dead** instead of recovered:
+`recover_scheduled_jobs` (called once on every bot startup) is also where an overdue publication gets marked **dead** instead of recovered, and where already-dead rows are skipped:
 
 - For each unpublished publication with `publish_at <= now`, if the overdue time exceeds 24 hours, no APScheduler job is (re)created — the bot instead calls `mark_publication_dead(session, pub.id)`, which does `UPDATE publications SET dead_at = now() WHERE id = :id AND dead_at IS NULL`.
 - The `dead_at IS NULL` guard makes the UPDATE idempotent and its result (`rowcount > 0`) tells the caller whether this call was the one that *first* marked it dead. Only newly-marked publications are collected into the admin DM (`ADMIN_NOTIFY_DEAD_PUBLICATIONS`, one message listing all of them) — so a publication that was already dead from a previous restart never re-notifies admins.
-- `dead_at IS NULL` means alive; a non-NULL `dead_at` means the publication was overdue by more than 24h with no job scheduled for it. `services/dashboard.py` counts dead publications separately from the `scheduled` bucket (`scheduled - dead`) and shows them as «С ошибкой», and `topics_queue._build_schedule_lines` pulls dead publications out of the normal day-block layout into a dedicated block at the top of the schedule post (`SCHEDULE_DEAD_HEADER` + one `SCHEDULE_DEAD_LINE` per item), since they carry their own overdue date rather than an upcoming one.
+- `dead_at IS NULL` means alive; a non-NULL `dead_at` means the publication is out of the live set — either overdue by more than 24h with no job scheduled, or left in an unknown channel state after a publish attempt (see "Unknown publish state" below). `services/dashboard.py` counts dead publications separately from the `scheduled` bucket (`scheduled - dead`) and shows them as «С ошибкой», and `topics_queue._build_schedule_lines` pulls dead publications out of the normal day-block layout into a dedicated block at the top of the schedule post (`SCHEDULE_DEAD_HEADER` + one `SCHEDULE_DEAD_LINE` per item), since they carry their own overdue date rather than an upcoming one.
+- **Unknown publish state:** when `publish_post` raises `PublishStateUnknownError` (the channel send may have succeeded but the DB write and the compensating message deletion both failed), `_publish_job` does **not** retry and does **not** let a restart recover the row. It calls `mark_publication_dead` and sends admins `ADMIN_NOTIFY_PUBLISH_STATE_UNKNOWN` — «возможно, уже опубликовано, проверьте канал вручную». The same branch in the **Опубликовать сейчас** handler also marks the publication dead instead of reverting the status to `pending` and deleting the row, and tells the moderator via `PUBLISH_NOW_STATE_UNKNOWN` that the post may already be in the channel. A stale job that still fires for an already-dead row is skipped by the publisher (see below).
 - **Rejecting a scheduled post:** the reject buttons stay on the card while a post is `scheduled`, so a terminal transition can happen without going through **Снять с расписания** first. Both reject handlers therefore call `handlers/moderator/_helpers.py::_drop_pending_publication` before flipping the status — it deletes the `publications` row and returns its id; the handler commits, only then calls `cancel_scheduled(pub_id)` (job cancellation is not rollback-able, and a crash in that window merely leaves a job firing into a missing publication, which the publisher logs and skips) and re-renders the schedule post. Without it the row would survive with `published_at IS NULL`: the publisher's status guard keeps it from ever reaching the channel, but it would stay in the schedule post forever, get its job recreated on every restart and eventually be marked dead (a false `ADMIN_NOTIFY_DEAD_PUBLICATIONS` DM, plus a negative `scheduled` count in the dashboard, which computes `scheduled - dead` off the submission statuses).
 - **Recovering a dead publication:** rescheduling it through the normal **Изменить время** (Change time) flow calls `reschedule_publication` (compare-and-set on `old_publish_at`), which sets a new `publish_at` **and** resets `dead_at` back to `NULL` in the same UPDATE — the publication becomes a normal scheduled job again and disappears from the dead block on the next schedule render.
 
@@ -51,10 +55,10 @@
 
 ## Publishing (publisher.py)
 
-1. **Idempotency:** checks `published_at` — if already published, skips
+1. **Idempotency:** checks `published_at` (already published → skip) and `dead_at` (dead row → skip, with a warning — a stale job may still be queued, and sending could duplicate a post that is possibly already in the channel)
 2. Loads the publication/submission with media or text-only content and the user's data
 3. Checks that the publication still exists and the submission is still in `scheduled` status; cancelled, unscheduled, or stale jobs are not published
-4. Assembles the final caption: `compose_caption(sub.tags, edited_caption or sub.caption)` — tags on top joined by ` | `, description below
+4. Assembles the final caption from the **live** `submissions.caption`: `compose_caption(sub.tags, sub.caption)` — tags on top joined by ` | `, description below. A caption edited after scheduling is therefore the one that reaches the channel
 5. Sends to the channel **with retry** (up to 3 attempts):
   - No media → `send_message`
    - 1 media item → `send_photo/video/animation/document`
@@ -64,7 +68,7 @@
    - Other errors → `PublishFailedError`, no retry
 6. **Phase 1 (critical):** Updates the DB: `mark_published()` + status → published → `commit()`
 7. If the DB commit fails after a successful channel send, the publisher first retries the write in a new DB session; if that also fails, it tries to delete the already-sent channel messages as a compensating action
-8. If the compensating deletion also fails, an ambiguous-state error is raised — requires manual review by a moderator
+8. If the compensating deletion also fails, `PublishStateUnknownError` is raised — the caller marks the row dead and asks a moderator to check the channel by hand, since the post may already be there
 9. **Phase 2 (best-effort):** Finalizes the card in the forum topic (`finalize_submission_card`) — removes the edit button and updates the status; errors are logged, not blocking
 10. **Phase 3 (best-effort):** Notifies the viewer: "Твой пост опубликован" ("Your post has been published")
 11. **Phase 4 (best-effort):** Marks the queue board dirty (`request_queue_render()`) — the next render tick removes the published post from the pending list
@@ -103,7 +107,8 @@ Handlers don't raise domain exceptions — they handle situations inline and res
   - `topics.delete_submission_card` clears `topic_card_message_id` / `topic_media_message_ids` only if all messages were actually deleted; on partial failure the IDs are kept for retry and diagnostics
 - **Transactions:** DbSessionMiddleware auto-rolls back on `BaseException` (including `CancelledError`)
 - **Publishing:** split into a critical phase (DB commit) and best-effort phases (finalizing the forum topic card, notifying the viewer)
-- **Idempotency:** `publish_post()` checks `published_at` before republishing
-- **Stale scheduler jobs:** if the publication has already been deleted or the submission is no longer `scheduled`, the job is logged as skipped and publishes nothing
-- **Compensation after partial failure:** if writing the publication result to the DB fails, the publisher tries to delete the already-sent channel messages; if that also fails, an ambiguous-state error is logged and manual review is needed
+- **Idempotency:** `publish_post()` checks `published_at` (already done → skip) and `dead_at` (dead row → skip) before republishing
+- **Unknown publish state:** `PublishStateUnknownError` is never retried — neither by the scheduler nor by a restart. `_publish_job` marks the row dead and DMs admins; the **Опубликовать сейчас** handler does the same instead of reverting the submission to `pending` and deleting the publication. A failure to write the dead mark is logged and does not suppress the moderator/admin warning
+- **Stale scheduler jobs:** if the publication has already been deleted, is marked dead, or the submission is no longer `scheduled`, the job is logged as skipped and publishes nothing
+- **Compensation after partial failure:** if writing the publication result to the DB fails, the publisher tries to delete the already-sent channel messages; if that also fails, an ambiguous-state error is raised, which turns into a dead publication plus a manual-check warning rather than a retry
 - **Unhandled exceptions:** caught by `sys.excepthook` and logged at CRITICAL level

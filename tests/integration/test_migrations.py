@@ -143,6 +143,63 @@ async def test_alembic_upgrade_head_adds_suggested_tags_column(integration_db_ur
 
 
 @pytest.mark.asyncio
+async def test_alembic_0006_drop_and_downgrade(integration_db_url: str) -> None:
+    """0006 drops the publications snapshot column; downgrade restores it nullable."""
+    engine = create_async_engine(integration_db_url, pool_pre_ping=True)
+    env = _build_alembic_env(integration_db_url)
+
+    def _run(args: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "alembic"] + args,
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def _publication_columns(sync_conn) -> dict[str, dict]:
+        return {
+            column["name"]: column
+            for column in inspect(sync_conn).get_columns("publications")
+        }
+
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.drop_all)
+            await conn.execute(text("DROP TABLE IF EXISTS alembic_version"))
+
+        result = _run(["upgrade", "head"])
+        assert result.returncode == 0, result.stdout + "\n" + result.stderr
+
+        async with engine.connect() as conn:
+            head_columns = await conn.run_sync(_publication_columns)
+
+        result = _run(["downgrade", "-1"])
+        assert result.returncode == 0, result.stdout + "\n" + result.stderr
+
+        async with engine.connect() as conn:
+            downgraded_columns = await conn.run_sync(_publication_columns)
+
+        # The single dropped column comes back; nothing else changes shape.
+        extra = set(downgraded_columns) - set(head_columns)
+        assert len(extra) == 1
+        assert set(head_columns).issubset(downgraded_columns)
+        restored = downgraded_columns[extra.pop()]
+        assert restored["nullable"] is True
+
+        result = _run(["upgrade", "head"])
+        assert result.returncode == 0, result.stdout + "\n" + result.stderr
+
+        async with engine.connect() as conn:
+            reupgraded_columns = await conn.run_sync(_publication_columns)
+
+        assert set(reupgraded_columns) == set(head_columns)
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_alembic_downgrade_to_base_and_back(integration_db_url: str) -> None:
     """Verify the whole history rolls back to base and reapplies cleanly."""
     engine = create_async_engine(integration_db_url, pool_pre_ping=True)

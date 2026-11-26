@@ -141,7 +141,6 @@ class Publication(Base):
     submission_id: Mapped[int] = mapped_column(
         ForeignKey("submissions.id", ondelete="CASCADE"), unique=True, nullable=False,
     )
-    edited_caption: Mapped[str | None] = mapped_column(Text)
     publish_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     dead_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

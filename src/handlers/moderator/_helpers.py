@@ -3,6 +3,8 @@
 from aiogram.fsm.context import FSMContext
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from states.moderator import ModeratorReview
+
 TERMINAL_STATUSES = {"cancelled", "published", "rejected"}
 
 # State data keys that hold message IDs requiring cleanup
@@ -39,6 +41,27 @@ async def _delete_tracked_messages(
                 await bot.delete_message(chat_id, msg_id)
             except Exception:
                 pass
+
+
+async def _return_to_viewing_post(
+    state: FSMContext,
+    sub_id: int | None,
+    data: dict,
+) -> None:
+    """Return to the post preview after a dialog closed, keeping tracked messages.
+
+    ``media_message_ids`` / ``actions_message_id`` stay so a later «Закрыть» still
+    cleans them up; the dialog's own ``schedule_message_id`` / ``prompt_message_id``
+    are cleared because those messages were answered or deleted by the dialog.
+    """
+    await state.set_state(ModeratorReview.viewing_post)
+    await state.update_data(
+        sub_id=sub_id,
+        media_message_ids=data.get("media_message_ids", []),
+        actions_message_id=data.get("actions_message_id"),
+        schedule_message_id=None,
+        prompt_message_id=None,
+    )
 
 
 # Imported here so callers that do `from ._helpers import _send_submission_view`

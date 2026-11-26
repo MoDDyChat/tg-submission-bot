@@ -299,7 +299,7 @@ async def test_publication_queries_and_active_submission_filters(db_session) -> 
     await update_submission_status(db_session, cancelled.id, "cancelled")
 
     publish_at = datetime.now(timezone.utc) + timedelta(hours=1)
-    publication = await create_publication(db_session, scheduled.id, "Edited", publish_at)
+    publication = await create_publication(db_session, scheduled.id, publish_at)
     await db_session.commit()
 
     active = await get_active_submissions(db_session)
@@ -406,7 +406,6 @@ async def test_mark_publication_dead_is_idempotent(db_session) -> None:
     publication = await create_publication(
         db_session,
         submission.id,
-        "Edited",
         datetime.now(timezone.utc) - timedelta(hours=25),
     )
     await db_session.commit()
@@ -428,7 +427,6 @@ async def test_reschedule_publication_revives_dead_publication(db_session) -> No
     publication = await create_publication(
         db_session,
         submission.id,
-        "Edited",
         old_publish_at,
     )
     await db_session.commit()
@@ -495,25 +493,25 @@ async def test_get_scheduled_times_between_filters_and_orders(db_session) -> Non
         await update_submission_status(db_session, sub.id, "scheduled")
 
     pub_early = await create_publication(
-        db_session, in_window_early.id, None, datetime(2026, 4, 15, 9, 0, tzinfo=timezone.utc)
+        db_session, in_window_early.id, datetime(2026, 4, 15, 9, 0, tzinfo=timezone.utc)
     )
     pub_late = await create_publication(
-        db_session, in_window_late.id, None, datetime(2026, 4, 15, 18, 0, tzinfo=timezone.utc)
+        db_session, in_window_late.id, datetime(2026, 4, 15, 18, 0, tzinfo=timezone.utc)
     )
     pub_at_start = await create_publication(
-        db_session, at_start_boundary.id, None, window_start
+        db_session, at_start_boundary.id, window_start
     )
     pub_at_end = await create_publication(
-        db_session, at_end_boundary.id, None, window_end
+        db_session, at_end_boundary.id, window_end
     )
     pub_published = await create_publication(
-        db_session, already_published.id, None, datetime(2026, 4, 15, 10, 0, tzinfo=timezone.utc)
+        db_session, already_published.id, datetime(2026, 4, 15, 10, 0, tzinfo=timezone.utc)
     )
     pub_dead = await create_publication(
-        db_session, dead.id, None, datetime(2026, 4, 15, 11, 0, tzinfo=timezone.utc)
+        db_session, dead.id, datetime(2026, 4, 15, 11, 0, tzinfo=timezone.utc)
     )
     pub_excluded = await create_publication(
-        db_session, excluded.id, None, datetime(2026, 4, 15, 12, 0, tzinfo=timezone.utc)
+        db_session, excluded.id, datetime(2026, 4, 15, 12, 0, tzinfo=timezone.utc)
     )
     await db_session.commit()
 

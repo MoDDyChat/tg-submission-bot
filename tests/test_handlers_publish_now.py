@@ -158,3 +158,20 @@ async def test_recovery_keeps_publication_when_another_actor_left_scheduled(monk
     delete_pub.assert_not_awaited()
     recovery_session.commit.assert_not_awaited()
     assert state.state == ModeratorReview.viewing_post
+
+
+async def test_cancel_returns_to_viewing_post(monkeypatch) -> None:
+    session = AsyncMock()
+    state = _confirm_state()
+    callback = make_callback(message=make_message())
+    db_user = make_user(user_id=2, telegram_id=202)
+    monkeypatch.setattr(publish_now.edit_lock, "extend_lock", AsyncMock(return_value=True))
+
+    await publish_now.handle_publish_now_cancel(callback, session, state, db_user)
+
+    assert state.state == ModeratorReview.viewing_post
+    assert state.data["sub_id"] == 9
+    assert state.data["media_message_ids"] == [10]
+    assert state.data["actions_message_id"] == 11
+    assert state.data["schedule_message_id"] is None
+    callback.answer.assert_awaited_once_with("Отменено.")

@@ -20,6 +20,7 @@ from db.queries import (
     delete_publication,
     get_publication,
     get_submission_with_user,
+    mark_publication_dead,
     transition_submission_status,
 )
 from keyboards.callbacks import ConfirmCB, SubmissionCB
@@ -33,12 +34,30 @@ from states.moderator import ModeratorReview
 from db.session import session_factory
 from utils.formatting import format_publication_summary
 
-from ._helpers import _delete_tracked_messages
+from ._helpers import _delete_tracked_messages, _return_to_viewing_post
 
 logger = get_logger(__name__)
 
 router = Router()
 PUBLISHABLE_STATUSES = {"pending"}
+
+
+async def _revert_unpublished(pub_id: int, sub_id: int) -> None:
+    """Undo a failed immediate publication in its own short transaction.
+
+    ``publish_post`` may have committed nothing at all or may have partially
+    written; the recovery session re-reads the row so a publication that did
+    land (``published_at`` set elsewhere) is never reverted or deleted.
+    """
+    async with session_factory() as recovery_session:
+        fresh_pub = await get_publication(recovery_session, pub_id)
+        if fresh_pub and fresh_pub.published_at is None:
+            reverted = await transition_submission_status(
+                recovery_session, sub_id, "pending", expected={"scheduled"},
+            )
+            if reverted:
+                await delete_publication(recovery_session, fresh_pub.id)
+                await recovery_session.commit()
 
 
 @router.callback_query(SubmissionCB.filter(F.action == "publish_now"))
@@ -119,7 +138,7 @@ async def handle_publish_now_confirm(
         return
 
     now_utc = datetime.now(timezone.utc)
-    pub = await create_publication(session, sub_id, sub.caption, now_utc)
+    pub = await create_publication(session, sub_id, now_utc)
     await session.commit()
 
     try:
@@ -130,7 +149,7 @@ async def handle_publish_now_confirm(
     try:
         await publish_post(
             callback.bot, session_factory,
-            pub.id, sub.id, sub.caption,
+            pub.id, sub.id,
             actor=db_user,
         )
         logger.info("Пост #%d опубликован немедленно", sub_id)
@@ -153,71 +172,33 @@ async def handle_publish_now_confirm(
         )
     except PublishFailedError as exc:
         logger.warning("Не удалось опубликовать пост #%d немедленно: %s", sub_id, exc)
-
-        async with session_factory() as recovery_session:
-            fresh_pub = await get_publication(recovery_session, pub.id)
-            if fresh_pub and fresh_pub.published_at is None:
-                reverted = await transition_submission_status(
-                    recovery_session, sub_id, "pending", expected={"scheduled"},
-                )
-                if reverted:
-                    await delete_publication(recovery_session, fresh_pub.id)
-                    await recovery_session.commit()
-
-        await state.set_state(ModeratorReview.viewing_post)
-        await state.update_data(
-            sub_id=sub_id,
-            media_message_ids=data.get("media_message_ids", []),
-            actions_message_id=data.get("actions_message_id"),
-            schedule_message_id=None,
-            prompt_message_id=None,
-        )
+        await _revert_unpublished(pub.id, sub_id)
+        await _return_to_viewing_post(state, sub_id, data)
         await callback.message.answer(
             msg.PUBLISH_NOW_FAILED.format(sub_id=sub_id, error=html.escape(str(exc))),
         )
-    except PublishStateUnknownError as exc:
+    except PublishStateUnknownError:
+        # The channel may already have the post, so reverting and deleting the
+        # publication would allow a retry and post it twice. Marking it dead
+        # keeps restart recovery away from it (recover skips dead rows).
         logger.exception(
             "Не удалось надёжно синхронизировать публикацию поста #%d после отправки", sub_id
         )
-        async with session_factory() as recovery_session:
-            fresh_pub = await get_publication(recovery_session, pub.id)
-            if fresh_pub and fresh_pub.published_at is None:
-                reverted = await transition_submission_status(
-                    recovery_session, sub_id, "pending", expected={"scheduled"},
-                )
-                if reverted:
-                    await delete_publication(recovery_session, fresh_pub.id)
-                    await recovery_session.commit()
-        await state.set_state(ModeratorReview.viewing_post)
-        await state.update_data(
-            sub_id=sub_id,
-            media_message_ids=data.get("media_message_ids", []),
-            actions_message_id=data.get("actions_message_id"),
-            schedule_message_id=None,
-            prompt_message_id=None,
-        )
-        await callback.message.answer(
-            msg.PUBLISH_NOW_FAILED.format(sub_id=sub_id, error=html.escape(str(exc))),
-        )
+        try:
+            async with session_factory() as recovery_session:
+                await mark_publication_dead(recovery_session, pub.id)
+                await recovery_session.commit()
+        except Exception:
+            logger.exception(
+                "Не удалось пометить публикацию поста #%d мёртвой после неизвестного состояния",
+                sub_id,
+            )
+        await _return_to_viewing_post(state, sub_id, data)
+        await callback.message.answer(msg.PUBLISH_NOW_STATE_UNKNOWN.format(sub_id=sub_id))
     except Exception as exc:
         logger.exception("Не удалось опубликовать пост #%d немедленно", sub_id)
-        async with session_factory() as recovery_session:
-            fresh_pub = await get_publication(recovery_session, pub.id)
-            if fresh_pub and fresh_pub.published_at is None:
-                reverted = await transition_submission_status(
-                    recovery_session, sub_id, "pending", expected={"scheduled"},
-                )
-                if reverted:
-                    await delete_publication(recovery_session, fresh_pub.id)
-                    await recovery_session.commit()
-        await state.set_state(ModeratorReview.viewing_post)
-        await state.update_data(
-            sub_id=sub_id,
-            media_message_ids=data.get("media_message_ids", []),
-            actions_message_id=data.get("actions_message_id"),
-            schedule_message_id=None,
-            prompt_message_id=None,
-        )
+        await _revert_unpublished(pub.id, sub_id)
+        await _return_to_viewing_post(state, sub_id, data)
         await callback.message.answer(
             msg.PUBLISH_NOW_FAILED.format(sub_id=sub_id, error=html.escape(str(exc))),
         )
@@ -243,12 +224,5 @@ async def handle_publish_now_cancel(
             session, "submission", str(sub_id), db_user.id,
             ttl_seconds=config.edit_lock_ttl_seconds,
         )
-    await state.set_state(ModeratorReview.viewing_post)
-    await state.update_data(
-        sub_id=sub_id,
-        media_message_ids=data.get("media_message_ids", []),
-        actions_message_id=data.get("actions_message_id"),
-        schedule_message_id=None,
-        prompt_message_id=None,
-    )
+    await _return_to_viewing_post(state, sub_id, data)
     await callback.answer("Отменено.")

@@ -80,14 +80,15 @@
 |------|-----|----------|
 | id | BIGSERIAL PK | |
 | submission_id | BIGINT UNIQUE NOT NULL FK → submissions.id ON DELETE CASCADE | |
-| edited_caption | TEXT | Text edited by the moderator |
 | publish_at | TIMESTAMPTZ NOT NULL | Scheduled publish time (stored in UTC) |
 | published_at | TIMESTAMPTZ | Actual publish time (NULL until published) |
 | channel_message_id | BIGINT | ID of the first message in the channel after publishing |
 | channel_message_ids | JSON | All channel message IDs (for media groups) |
-| dead_at | TIMESTAMPTZ | NULL = alive. Set by `recover_scheduled_jobs` on startup when a publication is overdue by more than 24h with no APScheduler job to recover; the `dead_at IS NULL` guard in the UPDATE makes marking it idempotent, so the admin DM fires only once. Cleared (reset to NULL) when the publication is rescheduled |
+| dead_at | TIMESTAMPTZ | NULL = alive. Set by `mark_publication_dead` in two cases: (a) `recover_scheduled_jobs` on startup finds the publication overdue by more than 24h with no job to recover; (b) a publish attempt ended in `PublishStateUnknownError` — the post may already be in the channel, so the row is never retried or recovered. The `dead_at IS NULL` guard in the UPDATE makes marking it idempotent, so the admin DM fires only once. Cleared (reset to NULL) when the publication is rescheduled |
 | created_at | TIMESTAMPTZ NOT NULL DEFAULT NOW() | |
 | updated_at | TIMESTAMPTZ NOT NULL DEFAULT NOW() | |
+
+The table stores no caption: the publisher always reads the live `submissions.caption` at publish time, so a caption edited after scheduling reaches the channel. Migration `0006_drop_edited_caption` removed the former `edited_caption` snapshot column (downgrade restores the column but not its data).
 
 **Partial index:** idx_publications_publish_at WHERE published_at IS NULL
 

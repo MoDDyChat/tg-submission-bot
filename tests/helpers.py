@@ -127,7 +127,6 @@ def make_publication(
     submission_id: int = 1,
     publish_at: datetime | None = None,
     published_at: datetime | None = None,
-    edited_caption: str | None = None,
     channel_message_id: int | None = None,
     channel_message_ids: list[int] | None = None,
 ) -> Publication:
@@ -136,7 +135,6 @@ def make_publication(
         submission_id=submission_id,
         publish_at=publish_at or datetime(2026, 4, 15, 12, 0, tzinfo=timezone.utc),
         published_at=published_at,
-        edited_caption=edited_caption,
         channel_message_id=channel_message_id,
         channel_message_ids=channel_message_ids,
     )

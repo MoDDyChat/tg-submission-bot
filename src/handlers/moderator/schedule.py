@@ -35,7 +35,11 @@ from states.moderator import ModeratorReview
 from utils.formatting import format_publication_summary
 from db.session import session_factory
 
-from ._helpers import TERMINAL_STATUSES, _extend_submission_lock_from_state
+from ._helpers import (
+    TERMINAL_STATUSES,
+    _extend_submission_lock_from_state,
+    _return_to_viewing_post,
+)
 
 logger = get_logger(__name__)
 
@@ -385,7 +389,7 @@ async def handle_confirm_yes(
             await state.clear()
             await callback.answer(msg.SUBMISSION_NOT_AVAILABLE, show_alert=True)
             return
-        pub = await create_publication(session, sub_id, sub.caption, publish_at_utc)
+        pub = await create_publication(session, sub_id, publish_at_utc)
         is_reschedule = False
     else:
         is_reschedule = True
@@ -411,7 +415,6 @@ async def handle_confirm_yes(
             await session.rollback()
             await callback.answer(msg.SUBMISSION_NOT_AVAILABLE, show_alert=True)
             return
-        existing_pub.edited_caption = sub.caption
         pub = existing_pub
 
     sub.status = "scheduled"
@@ -423,7 +426,7 @@ async def handle_confirm_yes(
     # Schedule (or replace) the APScheduler job
     schedule_post(
         pub.id, publish_at_utc, callback.bot, session_factory,
-        submission_id=sub.id, edited_caption=sub.caption,
+        submission_id=sub.id,
     )
 
     # Answer as soon as the schedule is durable: the Telegram calls below can wait
@@ -466,14 +469,7 @@ async def handle_confirm_yes(
             pass
 
     # Stay in viewing state so other buttons keep working
-    await state.set_state(ModeratorReview.viewing_post)
-    await state.update_data(
-        sub_id=sub_id,
-        media_message_ids=data.get("media_message_ids", []),
-        actions_message_id=data.get("actions_message_id"),
-        schedule_message_id=None,
-        prompt_message_id=None,
-    )
+    await _return_to_viewing_post(state, sub_id, data)
 
 
 @router.callback_query(ModeratorReview.confirm_schedule, ConfirmCB.filter(F.action == "back"))
@@ -538,12 +534,5 @@ async def handle_confirm_no(
             session, "submission", str(sub_id), db_user.id,
             ttl_seconds=config.edit_lock_ttl_seconds,
         )
-    await state.set_state(ModeratorReview.viewing_post)
-    await state.update_data(
-        sub_id=sub_id,
-        media_message_ids=data.get("media_message_ids", []),
-        actions_message_id=data.get("actions_message_id"),
-        schedule_message_id=None,
-        prompt_message_id=None,
-    )
+    await _return_to_viewing_post(state, sub_id, data)
     await callback.answer("Отменено.")

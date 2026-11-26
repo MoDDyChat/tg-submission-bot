@@ -158,7 +158,7 @@ async def test_parallel_reschedule_exactly_one_wins(
     sub = await create_submission(db_session, user.id, "caption")
     old_at = datetime(2027, 1, 15, 12, 0, tzinfo=timezone.utc)
     new_at = datetime(2027, 1, 15, 18, 0, tzinfo=timezone.utc)
-    pub = await create_publication(db_session, sub.id, "caption", old_at)
+    pub = await create_publication(db_session, sub.id, old_at)
     await db_session.commit()
 
     factory = async_sessionmaker(integration_engine, expire_on_commit=False)

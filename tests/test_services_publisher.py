@@ -47,10 +47,26 @@ async def test_publish_post_skips_when_publication_is_already_done(monkeypatch) 
     monkeypatch.setattr(publisher, "get_submission_with_user", get_sub)
 
     bot = make_bot()
-    await publisher.publish_post(bot, FakeSessionFactory(AsyncMock()), pub.id, pub.submission_id, None)
+    await publisher.publish_post(bot, FakeSessionFactory(AsyncMock()), pub.id, pub.submission_id)
 
     get_sub.assert_not_awaited()
     bot.send_message.assert_not_awaited()
+
+
+async def test_publish_post_skips_stale_job_when_publication_is_dead(monkeypatch) -> None:
+    user = make_user(telegram_id=999)
+    sub = make_submission(user=user, status="scheduled", caption="Описание", media=[make_media()])
+    pub = make_publication(pub_id=5, submission_id=sub.id)
+    pub.dead_at = datetime(2026, 4, 15, 12, 5, tzinfo=timezone.utc)
+    mark_pub, update_status, *_ = _patch_common(monkeypatch, sub, pub)
+
+    bot = make_bot()
+    await publisher.publish_post(bot, FakeSessionFactory(AsyncMock()), pub.id, pub.submission_id)
+
+    for method in ("send_message", "send_photo", "send_video", "send_animation", "send_document", "send_media_group"):
+        getattr(bot, method).assert_not_awaited()
+    mark_pub.assert_not_awaited()
+    update_status.assert_not_awaited()
 
 
 async def test_publish_post_text_only_persists_and_notifies_viewer(monkeypatch) -> None:
@@ -67,7 +83,7 @@ async def test_publish_post_text_only_persists_and_notifies_viewer(monkeypatch) 
     bot = make_bot()
     bot.send_message.side_effect = [make_sent_message(77), make_sent_message(88)]
 
-    await publisher.publish_post(bot, factory, pub.id, sub.id, None)
+    await publisher.publish_post(bot, factory, pub.id, sub.id)
 
     assert bot.send_message.await_args_list[0].args == (
         publisher.config.channel_id,
@@ -114,7 +130,7 @@ async def test_publish_post_single_media_uses_expected_bot_method(
     getattr(bot, method_name).return_value = make_sent_message(55)
     bot.send_message.return_value = make_sent_message(88)
 
-    await publisher.publish_post(bot, factory, pub.id, sub.id, None)
+    await publisher.publish_post(bot, factory, pub.id, sub.id)
 
     getattr(bot, method_name).assert_awaited_once_with(
         publisher.config.channel_id,
@@ -145,7 +161,7 @@ async def test_publish_post_media_group_tracks_all_message_ids(monkeypatch) -> N
     bot.send_media_group.return_value = [make_sent_message(21), make_sent_message(22), make_sent_message(23)]
     bot.send_message.return_value = make_sent_message(88)
 
-    await publisher.publish_post(bot, factory, pub.id, sub.id, None)
+    await publisher.publish_post(bot, factory, pub.id, sub.id)
 
     group = bot.send_media_group.await_args.args[1]
     assert [item.media for item in group] == ["f1", "f2", "f3"]
@@ -166,7 +182,7 @@ async def test_publish_post_retries_on_retry_after(monkeypatch) -> None:
     bot = make_bot()
     bot.send_message.side_effect = [FakeRetryAfter(7), make_sent_message(70), make_sent_message(80)]
 
-    await publisher.publish_post(bot, FakeSessionFactory(AsyncMock(), AsyncMock()), pub.id, sub.id, None)
+    await publisher.publish_post(bot, FakeSessionFactory(AsyncMock(), AsyncMock()), pub.id, sub.id)
 
     sleep.assert_awaited_once_with(7)
     assert bot.send_message.await_count == 3
@@ -184,7 +200,7 @@ async def test_publish_post_retries_on_network_error(monkeypatch) -> None:
     bot = make_bot()
     bot.send_message.side_effect = [FakeNetworkError("boom"), make_sent_message(70), make_sent_message(80)]
 
-    await publisher.publish_post(bot, FakeSessionFactory(AsyncMock(), AsyncMock()), pub.id, sub.id, None)
+    await publisher.publish_post(bot, FakeSessionFactory(AsyncMock(), AsyncMock()), pub.id, sub.id)
 
     sleep.assert_awaited_once_with(5)
     assert bot.send_message.await_count == 3
@@ -203,7 +219,7 @@ async def test_publish_post_raises_after_retry_exhaustion(monkeypatch) -> None:
     bot.send_message.side_effect = [FakeNetworkError("1"), FakeNetworkError("2"), FakeNetworkError("3")]
 
     with pytest.raises(PublishFailedError):
-        await publisher.publish_post(bot, FakeSessionFactory(AsyncMock()), pub.id, sub.id, None)
+        await publisher.publish_post(bot, FakeSessionFactory(AsyncMock()), pub.id, sub.id)
 
     assert sleep.await_count == 2
     mark_pub.assert_not_awaited()
@@ -216,7 +232,7 @@ async def test_publish_post_raises_for_non_scheduled_submission(monkeypatch) -> 
     monkeypatch.setattr(publisher, "get_submission_with_user", AsyncMock(return_value=sub))
 
     with pytest.raises(SubmissionStatusError):
-        await publisher.publish_post(make_bot(), FakeSessionFactory(AsyncMock()), pub.id, sub.id, None)
+        await publisher.publish_post(make_bot(), FakeSessionFactory(AsyncMock()), pub.id, sub.id)
 
 
 async def test_publish_post_recovers_with_fresh_session_after_commit_failure(monkeypatch) -> None:
@@ -232,7 +248,7 @@ async def test_publish_post_recovers_with_fresh_session_after_commit_failure(mon
     bot = make_bot()
     bot.send_message.side_effect = [make_sent_message(77), make_sent_message(88)]
 
-    await publisher.publish_post(bot, factory, pub.id, sub.id, None)
+    await publisher.publish_post(bot, factory, pub.id, sub.id)
 
     main_session.rollback.assert_awaited_once()
     assert mark_pub.await_count == 2  # once in main session, once in fresh session
@@ -251,7 +267,7 @@ async def test_publish_post_rolls_back_sent_messages_when_db_sync_fails(monkeypa
     bot.send_message.return_value = make_sent_message(77)
 
     with pytest.raises(PublishFailedError):
-        await publisher.publish_post(bot, FakeSessionFactory(main_session), pub.id, sub.id, None)
+        await publisher.publish_post(bot, FakeSessionFactory(main_session), pub.id, sub.id)
 
     main_session.rollback.assert_awaited_once()
     bot.delete_message.assert_awaited_once_with(publisher.config.channel_id, 77)
@@ -268,7 +284,7 @@ async def test_publish_post_raises_unknown_state_when_rollback_fails(monkeypatch
     bot.delete_message.side_effect = Exception("cannot delete")
 
     with pytest.raises(PublishStateUnknownError):
-        await publisher.publish_post(bot, FakeSessionFactory(AsyncMock()), pub.id, sub.id, None)
+        await publisher.publish_post(bot, FakeSessionFactory(AsyncMock()), pub.id, sub.id)
 
 
 async def test_publish_post_finalize_failure_does_not_block_viewer_notification(monkeypatch) -> None:
@@ -284,7 +300,7 @@ async def test_publish_post_finalize_failure_does_not_block_viewer_notification(
     bot = make_bot()
     bot.send_message.side_effect = [make_sent_message(77), make_sent_message(88)]
 
-    await publisher.publish_post(bot, FakeSessionFactory(AsyncMock(), AsyncMock()), pub.id, sub.id, None)
+    await publisher.publish_post(bot, FakeSessionFactory(AsyncMock(), AsyncMock()), pub.id, sub.id)
 
     assert bot.send_message.await_args_list[1].args == (
         404,

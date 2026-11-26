@@ -120,7 +120,6 @@ async def publish_post(
     session_factory: async_sessionmaker[AsyncSession],
     publication_id: int,
     submission_id: int,
-    edited_caption: str | None,
     actor: User | None = None,
 ) -> None:
     """Send a submission to the channel and notify the viewer."""
@@ -141,6 +140,11 @@ async def publish_post(
         if pub.published_at is not None:
             logger.info("Публикация [pub:%d] уже выполнена, пропуск", publication_id)
             return
+        # A dead row may still have a stale job queued (e.g. rescheduled while the
+        # first attempt was in flight); sending now could duplicate the post.
+        if pub.dead_at is not None:
+            logger.warning("Публикация [pub:%d] помечена мёртвой, пропуск", publication_id)
+            return
 
         sub = await get_submission_with_user(session, submission_id)
         if sub is None:
@@ -155,7 +159,7 @@ async def publish_post(
         viewer_telegram_id: int = sub.user.telegram_id
 
         media_list = sub.media
-        description = edited_caption or sub.caption
+        description = sub.caption
         caption = compose_caption(sub.tags or [], description)
         channel_message_id = None
         all_channel_message_ids: list[int] = []

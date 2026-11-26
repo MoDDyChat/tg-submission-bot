@@ -33,13 +33,13 @@ def test_schedule_post_registers_job_with_replace_existing(mock_scheduler) -> No
     bot = make_bot()
     factory = FakeSessionFactory(AsyncMock())
 
-    scheduler.schedule_post(5, publish_at, bot, factory, submission_id=9, edited_caption="Caption")
+    scheduler.schedule_post(5, publish_at, bot, factory, submission_id=9)
 
     mock_scheduler.add_job.assert_called_once()
     kwargs = mock_scheduler.add_job.call_args.kwargs
     assert kwargs["id"] == "pub_5"
     assert kwargs["replace_existing"] is True
-    assert kwargs["args"] == [5, 9, "Caption", bot, factory]
+    assert kwargs["args"] == [5, 9, bot, factory]
 
 
 def test_cancel_scheduled_removes_existing_job(mock_scheduler) -> None:
@@ -70,7 +70,7 @@ async def test_publish_job_skips_known_domain_errors(monkeypatch, caplog, exc) -
     monkeypatch.setattr(scheduler, "publish_post", AsyncMock(side_effect=exc))
 
     with caplog.at_level("INFO"):
-        await scheduler._publish_job(1, 2, "caption", make_bot(), FakeSessionFactory(AsyncMock()))
+        await scheduler._publish_job(1, 2, make_bot(), FakeSessionFactory(AsyncMock()))
 
     assert "пропущена" in caplog.text
 
@@ -88,7 +88,7 @@ async def test_publish_job_logs_msbot_errors(monkeypatch, caplog, mock_scheduler
     monkeypatch.setattr(scheduler, "notify_admins", notify_admins_mock)
 
     with caplog.at_level("ERROR"):
-        await scheduler._publish_job(1, 2, "caption", make_bot(), FakeSessionFactory(AsyncMock()))
+        await scheduler._publish_job(1, 2, make_bot(), FakeSessionFactory(AsyncMock()))
 
     assert "завершилась с ошибкой" in caplog.text
     # A non-transient failure is not retried, admins are told at once.
@@ -103,13 +103,13 @@ async def test_publish_job_retries_transient_failure(monkeypatch, mock_scheduler
     monkeypatch.setattr(scheduler, "notify_admins", notify_admins_mock)
     before = datetime.now(timezone.utc)
 
-    await scheduler._publish_job(1, 2, "caption", make_bot(), FakeSessionFactory(AsyncMock()))
+    await scheduler._publish_job(1, 2, make_bot(), FakeSessionFactory(AsyncMock()))
 
     mock_scheduler.add_job.assert_called_once()
     kwargs = mock_scheduler.add_job.call_args.kwargs
     assert kwargs["id"] == "pub_1"
     assert kwargs["replace_existing"] is True
-    assert kwargs["args"][0:3] == [1, 2, "caption"]
+    assert kwargs["args"][0:2] == [1, 2]
     assert kwargs["args"][-1] == 1
     delay = (kwargs["run_date"] - before).total_seconds()
     assert scheduler._PUBLISH_RETRY_DELAYS[0] <= delay < scheduler._PUBLISH_RETRY_DELAYS[0] + 5
@@ -123,7 +123,7 @@ async def test_publish_job_notifies_admins_after_last_retry(monkeypatch, mock_sc
     last = len(scheduler._PUBLISH_RETRY_DELAYS)
 
     await scheduler._publish_job(
-        1, 2, "caption", make_bot(), FakeSessionFactory(AsyncMock()), attempt=last,
+        1, 2, make_bot(), FakeSessionFactory(AsyncMock()), attempt=last,
     )
 
     mock_scheduler.add_job.assert_not_called()
@@ -138,7 +138,7 @@ async def test_publish_job_survives_failed_admin_notification(monkeypatch, caplo
     monkeypatch.setattr(scheduler, "notify_admins", AsyncMock(side_effect=RuntimeError("db down")))
 
     with caplog.at_level("WARNING"):
-        await scheduler._publish_job(1, 2, "caption", make_bot(), FakeSessionFactory(AsyncMock()))
+        await scheduler._publish_job(1, 2, make_bot(), FakeSessionFactory(AsyncMock()))
 
     assert "Не удалось уведомить админов" in caplog.text
 

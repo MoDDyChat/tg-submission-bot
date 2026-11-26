@@ -16,6 +16,7 @@ from core.exceptions import (
     MSBotError,
     PublicationNotFoundError,
     PublishFailedError,
+    PublishStateUnknownError,
     SubmissionCancelledError,
     SubmissionStatusError,
 )
@@ -44,7 +45,12 @@ _TRANSIENT_PUBLISH_ERRORS = (
 
 
 def create_scheduler() -> AsyncIOScheduler:
-    """Create and return a new AsyncIOScheduler instance (owner: core/bot.py)."""
+    """Create and return a new AsyncIOScheduler instance (owner: core/bot.py).
+
+    Jobs live in the default in-memory jobstore and are rebuilt from
+    ``publications`` on every start (``recover_scheduled_jobs``), so job args
+    may change between releases without a persisted-job shim.
+    """
     return AsyncIOScheduler(timezone=config.timezone)
 
 
@@ -55,7 +61,6 @@ def _job_id(publication_id: int) -> str:
 async def _publish_job(
     publication_id: int,
     submission_id: int,
-    edited_caption: str | None,
     bot: Bot,
     session_factory: async_sessionmaker[AsyncSession],
     attempt: int = 0,
@@ -63,10 +68,29 @@ async def _publish_job(
     """Called by APScheduler at the scheduled time (and on its own retries)."""
     logger.info("Выполнение задачи публикации [pub:%d, пост:#%d]", publication_id, submission_id)
     try:
-        await publish_post(bot, session_factory, publication_id, submission_id, edited_caption)
+        await publish_post(bot, session_factory, publication_id, submission_id)
         logger.debug("Задача [pub:%d] успешно выполнена", publication_id)
     except (PublicationNotFoundError, SubmissionCancelledError, SubmissionStatusError) as exc:
         logger.info("Задача [pub:%d] пропущена: %s", publication_id, exc)
+    except PublishStateUnknownError as exc:
+        # The channel may already have the post. Retrying could post it twice and
+        # a restart must not re-schedule it either, so the row is taken out of the
+        # live set (dead_at) and admins are asked to check the channel by hand.
+        logger.error(
+            "Задача публикации [pub:%d] в неизвестном состоянии: %s — повтор не выполняем",
+            publication_id, exc,
+        )
+        try:
+            async with session_factory() as session:
+                await mark_publication_dead(session, publication_id)
+                await session.commit()
+        except Exception:
+            # The DB itself may be what is failing here; nothing else to do.
+            logger.exception(
+                "Не удалось пометить публикацию [pub:%d] мёртвой после неизвестного состояния",
+                publication_id,
+            )
+        await _notify_publish_state_unknown(bot, session_factory, submission_id)
     except MSBotError as exc:
         transient = isinstance(exc, PublishFailedError) and isinstance(
             exc.__cause__, _TRANSIENT_PUBLISH_ERRORS
@@ -79,7 +103,7 @@ async def _publish_job(
                 publication_id, exc, delay, attempt + 1, len(_PUBLISH_RETRY_DELAYS),
             )
             _schedule_retry(
-                publication_id, submission_id, edited_caption, bot, session_factory,
+                publication_id, submission_id, bot, session_factory,
                 delay, attempt + 1,
             )
             return
@@ -92,7 +116,6 @@ async def _publish_job(
 def _schedule_retry(
     publication_id: int,
     submission_id: int,
-    edited_caption: str | None,
     bot: Bot,
     session_factory: async_sessionmaker[AsyncSession],
     delay: int,
@@ -110,7 +133,7 @@ def _schedule_retry(
         _publish_job,
         trigger="date",
         run_date=datetime.now(timezone.utc) + timedelta(seconds=delay),
-        args=[publication_id, submission_id, edited_caption, bot, session_factory, attempt],
+        args=[publication_id, submission_id, bot, session_factory, attempt],
         id=_job_id(publication_id),
         replace_existing=True,
         misfire_grace_time=3600,
@@ -141,13 +164,32 @@ async def _notify_publish_failed(
         logger.warning("Не удалось уведомить админов о сбое публикации #%d", submission_id, exc_info=True)
 
 
+async def _notify_publish_state_unknown(
+    bot: Bot,
+    session_factory: async_sessionmaker[AsyncSession],
+    submission_id: int,
+) -> None:
+    """Tell admins a post may already be in the channel; best-effort."""
+    try:
+        async with session_factory() as session:
+            await notify_admins(
+                bot, session,
+                actor=None,
+                action_text=msg.ADMIN_NOTIFY_PUBLISH_STATE_UNKNOWN.format(sub_id=submission_id),
+            )
+    except Exception:
+        logger.warning(
+            "Не удалось уведомить админов о неизвестном состоянии публикации #%d",
+            submission_id, exc_info=True,
+        )
+
+
 def schedule_post(
     publication_id: int,
     publish_at: datetime,
     bot: Bot,
     session_factory: async_sessionmaker[AsyncSession],
     submission_id: int | None = None,
-    edited_caption: str | None = None,
 ) -> None:
     """Schedule a publication for a specific datetime."""
     if scheduler is None:
@@ -156,7 +198,7 @@ def schedule_post(
         _publish_job,
         trigger="date",
         run_date=publish_at,
-        args=[publication_id, submission_id, edited_caption, bot, session_factory],
+        args=[publication_id, submission_id, bot, session_factory],
         id=_job_id(publication_id),
         replace_existing=True,
         misfire_grace_time=3600,
@@ -189,11 +231,20 @@ async def recover_scheduled_jobs(
     now = datetime.now(timezone.utc)
     recovered = 0
     immediate = 0
+    skipped_dead = 0
     # (publication, publish_at normalized to UTC) — kept together so the later
     # notification doesn't have to re-derive the timezone-normalized instant.
     dead_candidates: list[tuple] = []
 
     for pub in publications:
+        # A dead row is either >24h overdue (already reported) or in an unknown
+        # publish state, where the post may already be in the channel:
+        # re-scheduling either could post twice. ``reschedule_publication``
+        # clears ``dead_at``, so a moderator can still bring one back explicitly.
+        if pub.dead_at is not None:
+            skipped_dead += 1
+            continue
+
         publish_at = pub.publish_at
         # DB stores TIMESTAMPTZ; asyncpg returns aware datetimes.
         # Fallback: treat naive as UTC (Postgres internal storage format).
@@ -220,14 +271,12 @@ async def recover_scheduled_jobs(
             schedule_post(
                 pub.id, now + timedelta(seconds=1), bot, session_factory,
                 submission_id=pub.submission_id,
-                edited_caption=pub.edited_caption,
             )
             immediate += 1
         else:
             schedule_post(
                 pub.id, publish_at, bot, session_factory,
                 submission_id=pub.submission_id,
-                edited_caption=pub.edited_caption,
             )
             recovered += 1
 
@@ -258,8 +307,9 @@ async def recover_scheduled_jobs(
             )
 
     logger.info(
-        "Восстановлено %d job, перепланировано %d просроченных (t+1с), помечено мёртвыми %d",
-        recovered, immediate, len(dead_candidates),
+        "Восстановлено %d job, перепланировано %d просроченных (t+1с), "
+        "помечено мёртвыми %d, пропущено уже мёртвых %d",
+        recovered, immediate, len(dead_candidates), skipped_dead,
     )
 
 

@@ -360,3 +360,29 @@ async def test_pick_hour_no_busy_block_when_no_entries(monkeypatch) -> None:
 
     text = callback.message.edit_text.call_args.args[0]
     assert msg.PICK_BUSY_HEADER not in text
+
+
+async def test_confirm_no_returns_to_viewing_post(monkeypatch) -> None:
+    session = AsyncMock()
+    user = make_user()
+    callback = make_callback()
+    state = FakeState(
+        {
+            "sub_id": 6,
+            "media_message_ids": [10],
+            "actions_message_id": 11,
+            "schedule_message_id": 12,
+            "prompt_message_id": 13,
+        }
+    )
+    monkeypatch.setattr(schedule.edit_lock, "extend_lock", AsyncMock(return_value=True))
+
+    await schedule.handle_confirm_no(callback, session, state, user)
+
+    assert state.state == ModeratorReview.viewing_post
+    assert state.data["sub_id"] == 6
+    assert state.data["media_message_ids"] == [10]
+    assert state.data["actions_message_id"] == 11
+    assert state.data["schedule_message_id"] is None
+    assert state.data["prompt_message_id"] is None
+    callback.answer.assert_awaited_once_with("Отменено.")

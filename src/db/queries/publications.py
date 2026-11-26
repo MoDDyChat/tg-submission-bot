@@ -12,12 +12,10 @@ from db.models import Publication, Submission
 async def create_publication(
     session: AsyncSession,
     submission_id: int,
-    edited_caption: str | None,
     publish_at: datetime,
 ) -> Publication:
     pub = Publication(
         submission_id=submission_id,
-        edited_caption=edited_caption,
         publish_at=publish_at,
     )
     session.add(pub)
