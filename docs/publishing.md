@@ -20,6 +20,17 @@
 
 ---
 
+## Schedule board
+
+`services/topics_queue.py::render_schedule` keeps the list of scheduled posts pinned in the General topic. Dead publications go in a block at the top (see below). The board may span several messages:
+
+- **Splitting:** `_build_schedule_chunks` packs whole lines into parts of at most `_SCHEDULE_CHUNK_LIMIT` (4000) characters, below Telegram's 4096 limit. The split is by text length, not by a fixed number of rows. Only the first part carries the board header. Author names longer than `_SCHEDULE_MAX_AUTHOR_CHARS` (200) are truncated with `…` before HTML escaping.
+- **Keys:** the first part is `general:schedule`, the following ones `general:schedule:01`, `:02`, … in `system_messages`. Each part has its own checksum and is edited, recreated and pinned through `services/pinned_message.py` (see `docs/architecture.md`). A forced reconcile re-edits every part.
+- **Surplus parts:** when the board shrinks, extra messages are deleted only after all current parts rendered successfully, so posts moving into earlier parts do not disappear from the board in between. A row is dropped only if Telegram confirms the deletion or reports `message to delete not found`; otherwise a later pass retries.
+- **Flood control:** `TelegramRetryAfter` ends the pass; the next render of the schedule catches up.
+
+---
+
 ## Slot occupancy in the schedule wizard
 
 `services/schedule_occupancy.py` shows moderators which time slots are already taken while they're picking a date/hour/minute in the schedule calendar, so they don't have to cross-check the General-topic schedule post separately.

@@ -4,7 +4,7 @@ The four mutation functions only change role flags (and burn the target's
 unused invites) inside the caller's transaction: they never commit and never
 touch Telegram. The caller commits, then sends notifications via
 ``notify_role_change`` and repaints the released submission cards via
-``repaint_released_cards``.
+``repaint_released_cards`` (shared with the expired-lock cleanup job).
 """
 
 from __future__ import annotations
@@ -238,11 +238,12 @@ async def repaint_released_cards(
     session_factory: async_sessionmaker[AsyncSession],
     locks: list[EditLock],
 ) -> None:
-    """Repaint forum cards whose edit locks were force-released.
+    """Repaint forum cards whose edit locks were released.
 
-    Must run after the role-change transaction is committed: each card gets
-    its own short session so the lock indicator reads the committed state.
-    No notifications are sent.
+    Covers locks released forcibly (role change) and by expiry (cleanup job).
+    Must run after the transaction that released the locks is committed: each
+    card gets its own short session so the lock indicator reads the committed
+    state. No notifications are sent.
     """
     from db.queries import get_submission_with_user
     from services import topics

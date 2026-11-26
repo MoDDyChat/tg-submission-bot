@@ -50,10 +50,6 @@ logger = get_logger(__name__)
 
 # ── Internal helpers ───────────────────────────────────────────────
 
-_mod_display = user_mention
-_user_display = user_mention
-
-
 async def _get_topic_id(session: AsyncSession, sub: Submission) -> int | None:
     """Return the forum topic_id for the submission's author, or None.
 
@@ -163,6 +159,36 @@ def _format_time(dt: datetime) -> str:
     return dt.astimezone(tz).strftime("%d.%m.%Y %H:%M")
 
 
+async def _send_to_sub(
+    bot: Bot, session: AsyncSession, sub: Submission, text: str
+) -> None:
+    """Send to the submission author's forum topic, if it exists."""
+    topic_id = await _get_topic_id(session, sub)
+    if topic_id is None:
+        return
+    await _send(bot, topic_id, text, sub_id=sub.id)
+
+
+async def _send_to_user(
+    bot: Bot,
+    session: AsyncSession,
+    user: User,
+    text: str,
+    *,
+    log_missing: bool = False,
+    log_name: str = "_send_to_user",
+) -> None:
+    """Send to the user's forum topic, if it exists."""
+    topic = await get_user_topic(session, user.id)
+    if topic is None:
+        if log_missing:
+            logger.debug(
+                "%s: нет темы для user_id=%d, уведомление пропущено", log_name, user.id
+            )
+        return
+    await _send(bot, topic.topic_id, text)
+
+
 # ── Public notification functions ──────────────────────────────────
 
 async def notify_caption_changed(
@@ -173,14 +199,11 @@ async def notify_caption_changed(
     old_caption: str | None,
     new_caption: str | None,
 ) -> None:
-    topic_id = await _get_topic_id(session, sub)
-    if topic_id is None:
-        return
     diff = caption_diff(old_caption, new_caption)
     text = TOPIC_NOTIFY_CAPTION_CHANGED.format(
-        mod=_mod_display(moderator), sub_id=sub.id, diff=diff
+        mod=user_mention(moderator), sub_id=sub.id, diff=diff
     )
-    await _send(bot, topic_id, text, sub_id=sub.id)
+    await _send_to_sub(bot, session, sub, text)
 
 
 async def notify_media_changed(
@@ -189,11 +212,8 @@ async def notify_media_changed(
     sub: Submission,
     moderator: User,
 ) -> None:
-    topic_id = await _get_topic_id(session, sub)
-    if topic_id is None:
-        return
-    text = TOPIC_NOTIFY_MEDIA_CHANGED.format(mod=_mod_display(moderator), sub_id=sub.id)
-    await _send(bot, topic_id, text, sub_id=sub.id)
+    text = TOPIC_NOTIFY_MEDIA_CHANGED.format(mod=user_mention(moderator), sub_id=sub.id)
+    await _send_to_sub(bot, session, sub, text)
 
 
 async def notify_tags_changed(
@@ -204,14 +224,11 @@ async def notify_tags_changed(
     old_tags: list[str] | None,
     new_tags: list[str] | None,
 ) -> None:
-    topic_id = await _get_topic_id(session, sub)
-    if topic_id is None:
-        return
     diff = tags_diff(old_tags, new_tags)
     text = TOPIC_NOTIFY_TAGS_CHANGED.format(
-        mod=_mod_display(moderator), sub_id=sub.id, diff=diff
+        mod=user_mention(moderator), sub_id=sub.id, diff=diff
     )
-    await _send(bot, topic_id, text, sub_id=sub.id)
+    await _send_to_sub(bot, session, sub, text)
 
 
 async def notify_scheduled(
@@ -221,15 +238,12 @@ async def notify_scheduled(
     moderator: User,
     publish_at_utc: datetime,
 ) -> None:
-    topic_id = await _get_topic_id(session, sub)
-    if topic_id is None:
-        return
     text = TOPIC_NOTIFY_SCHEDULED.format(
-        mod=_mod_display(moderator),
+        mod=user_mention(moderator),
         sub_id=sub.id,
         time=_format_time(publish_at_utc),
     )
-    await _send(bot, topic_id, text, sub_id=sub.id)
+    await _send_to_sub(bot, session, sub, text)
 
 
 async def notify_rescheduled(
@@ -239,15 +253,12 @@ async def notify_rescheduled(
     moderator: User,
     publish_at_utc: datetime,
 ) -> None:
-    topic_id = await _get_topic_id(session, sub)
-    if topic_id is None:
-        return
     text = TOPIC_NOTIFY_RESCHEDULED.format(
-        mod=_mod_display(moderator),
+        mod=user_mention(moderator),
         sub_id=sub.id,
         time=_format_time(publish_at_utc),
     )
-    await _send(bot, topic_id, text, sub_id=sub.id)
+    await _send_to_sub(bot, session, sub, text)
 
 
 async def notify_unscheduled(
@@ -256,11 +267,8 @@ async def notify_unscheduled(
     sub: Submission,
     moderator: User,
 ) -> None:
-    topic_id = await _get_topic_id(session, sub)
-    if topic_id is None:
-        return
-    text = TOPIC_NOTIFY_UNSCHEDULED.format(mod=_mod_display(moderator), sub_id=sub.id)
-    await _send(bot, topic_id, text, sub_id=sub.id)
+    text = TOPIC_NOTIFY_UNSCHEDULED.format(mod=user_mention(moderator), sub_id=sub.id)
+    await _send_to_sub(bot, session, sub, text)
 
 
 async def notify_published(
@@ -270,16 +278,13 @@ async def notify_published(
     *,
     by_moderator: User | None = None,
 ) -> None:
-    topic_id = await _get_topic_id(session, sub)
-    if topic_id is None:
-        return
     if by_moderator is not None:
         text = TOPIC_NOTIFY_PUBLISHED_BY_MOD.format(
-            mod=_mod_display(by_moderator), sub_id=sub.id
+            mod=user_mention(by_moderator), sub_id=sub.id
         )
     else:
         text = TOPIC_NOTIFY_PUBLISHED_SCHEDULED.format(sub_id=sub.id)
-    await _send(bot, topic_id, text, sub_id=sub.id)
+    await _send_to_sub(bot, session, sub, text)
 
 
 async def notify_rejected(
@@ -292,18 +297,15 @@ async def notify_rejected(
     silent: bool,
 ) -> None:
     """``reason`` is HTML (``get_html_text``) — inserted as-is; callers with plain text must escape it."""
-    topic_id = await _get_topic_id(session, sub)
-    if topic_id is None:
-        return
     if silent or not reason:
-        text = TOPIC_NOTIFY_REJECTED_SILENT.format(mod=_mod_display(moderator), sub_id=sub.id)
+        text = TOPIC_NOTIFY_REJECTED_SILENT.format(mod=user_mention(moderator), sub_id=sub.id)
     else:
         text = TOPIC_NOTIFY_REJECTED.format(
-            mod=_mod_display(moderator),
+            mod=user_mention(moderator),
             sub_id=sub.id,
             reason=reason,
         )
-    await _send(bot, topic_id, text, sub_id=sub.id)
+    await _send_to_sub(bot, session, sub, text)
 
 
 async def notify_banned(
@@ -313,15 +315,12 @@ async def notify_banned(
     moderator: User,
     reason: str,
 ) -> None:
-    topic_id = await _get_topic_id(session, sub)
-    if topic_id is None:
-        return
     text = TOPIC_NOTIFY_BANNED.format(
-        mod=_mod_display(moderator),
+        mod=user_mention(moderator),
         sub_id=sub.id,
         reason=html.escape(reason),
     )
-    await _send(bot, topic_id, text, sub_id=sub.id)
+    await _send_to_sub(bot, session, sub, text)
 
 
 async def notify_unbanned(
@@ -331,16 +330,13 @@ async def notify_unbanned(
     moderator: User,
 ) -> None:
     """Notify about an unban. Sent to the user's forum topic, if any."""
-    topic = await get_user_topic(session, unbanned_user.id)
-    if topic is None:
-        logger.debug("notify_unbanned: нет темы для user_id=%d, уведомление пропущено", unbanned_user.id)
-        return
-
     text = TOPIC_NOTIFY_UNBANNED.format(
-        mod=_mod_display(moderator),
-        user=_user_display(unbanned_user),
+        mod=user_mention(moderator),
+        user=user_mention(unbanned_user),
     )
-    await _send(bot, topic.topic_id, text)
+    await _send_to_user(
+        bot, session, unbanned_user, text, log_missing=True, log_name="notify_unbanned"
+    )
 
 
 async def notify_viewer_cancelled(
@@ -348,11 +344,8 @@ async def notify_viewer_cancelled(
     session: AsyncSession,
     sub: Submission,
 ) -> None:
-    topic_id = await _get_topic_id(session, sub)
-    if topic_id is None:
-        return
     text = TOPIC_NOTIFY_VIEWER_CANCELLED.format(sub_id=sub.id)
-    await _send(bot, topic_id, text, sub_id=sub.id)
+    await _send_to_sub(bot, session, sub, text)
 
 
 async def notify_contact_from_moderator(
@@ -362,14 +355,11 @@ async def notify_contact_from_moderator(
     moderator: User,
     text: str,
 ) -> None:
-    topic_id = await _get_topic_id(session, sub)
-    if topic_id is None:
-        return
     msg = TOPIC_CONTACT_FROM_MOD.format(
-        mod=_mod_display(moderator),
+        mod=user_mention(moderator),
         text=html.escape(text),
     )
-    await _send(bot, topic_id, msg, sub_id=sub.id)
+    await _send_to_sub(bot, session, sub, msg)
 
 
 async def notify_contact_from_viewer(
@@ -379,11 +369,8 @@ async def notify_contact_from_viewer(
     text: str,
 ) -> None:
     """``text`` is HTML (``get_html_text``) — inserted as-is; callers with plain text must escape it."""
-    topic_id = await _get_topic_id(session, sub)
-    if topic_id is None:
-        return
     msg = TOPIC_CONTACT_FROM_VIEWER.format(text=text)
-    await _send(bot, topic_id, msg, sub_id=sub.id)
+    await _send_to_sub(bot, session, sub, msg)
 
 
 async def notify_direct_from_moderator(
@@ -394,11 +381,8 @@ async def notify_direct_from_moderator(
     text: str,
 ) -> None:
     """Notify the author's forum topic about a direct (submission-less) moderator message."""
-    topic = await get_user_topic(session, user.id)
-    if topic is None:
-        return
-    msg = TOPIC_NOTIFY_DIRECT_FROM_MODERATOR.format(mod=_mod_display(moderator), text=text)
-    await _send(bot, topic.topic_id, msg)
+    msg = TOPIC_NOTIFY_DIRECT_FROM_MODERATOR.format(mod=user_mention(moderator), text=text)
+    await _send_to_user(bot, session, user, msg)
 
 
 async def notify_direct_from_viewer(
@@ -411,8 +395,5 @@ async def notify_direct_from_viewer(
 
     ``text`` is HTML (``get_html_text``) — inserted as-is; callers with plain text must escape it.
     """
-    topic = await get_user_topic(session, user.id)
-    if topic is None:
-        return
     msg = TOPIC_NOTIFY_DIRECT_FROM_VIEWER.format(text=text)
-    await _send(bot, topic.topic_id, msg)
+    await _send_to_user(bot, session, user, msg)

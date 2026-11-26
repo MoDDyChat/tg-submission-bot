@@ -8,9 +8,10 @@ else only *edits* that message in place. A render pass that finds no registered
 card simply does nothing — otherwise a restart would fire one new message into
 every existing topic at once.
 
-Mirrors the render pattern from ``services/topics_queue.py``: build the text in a
-read-only transaction, commit before touching Telegram, then record the result
-(and its MD5 checksum) in a fresh transaction. Idempotent via ``system_messages``.
+Mirrors the render pattern shared by every pinned board: build the text in a
+read-only transaction, commit before touching Telegram, then let
+``services.pinned_message`` edit the recorded message and store its checksum.
+Idempotent via ``system_messages``.
 
 IMPORTANT: This service is designed for **single-process** bots only — the
 in-memory dirty set and ``_render_lock`` are process-local and won't coordinate
@@ -20,13 +21,10 @@ across multiple processes.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import html
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramAPIError
-from aiogram.types import InlineKeyboardMarkup
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -35,7 +33,6 @@ from core.config import config
 from core.logging import get_logger
 from db.models import SystemMessage, User, UserTopic
 from db.queries import (
-    delete_system_message,
     get_author_stats,
     get_system_message,
     get_user_by_id,
@@ -43,6 +40,8 @@ from db.queries import (
     upsert_system_message,
 )
 from keyboards.moderator import author_card_kb
+from services.pinned_message import is_unchanged, render_pinned_message, send_and_pin
+from utils.render import checksum
 
 logger = get_logger(__name__)
 
@@ -58,18 +57,6 @@ _reconcile_cursor: int = 0
 def card_key(user_id: int) -> str:
     """``system_messages`` key of an author's card. Public: the backfill script uses it."""
     return f"user:{user_id}:card"
-
-
-def _checksum(text: str, kb: InlineKeyboardMarkup | None = None) -> str:
-    """Digest of the exact card payload sent to Telegram (text + keyboard).
-
-    ``kb`` defaults to ``None`` so callers that only care about the text
-    (e.g. nothing) can still use the plain form. The keyboard must be part of
-    the checksum: a moderator promotion hides the ban button without changing
-    any other line of the card text, so a text-only checksum would miss it.
-    """
-    payload = text if kb is None else text + repr(kb.model_dump())
-    return hashlib.md5(payload.encode()).hexdigest()  # noqa: S324 (non-security checksum)
 
 
 def _payload(cs: str, existing: SystemMessage | None = None) -> dict:
@@ -151,53 +138,30 @@ async def render_author_card(
 
     text = await build_author_card(session, user)
     reply_markup = author_card_kb(user)
-    cs = _checksum(text, reply_markup)
+    cs = checksum(text, reply_markup)
 
-    if existing.payload and existing.payload.get("checksum") == cs and not force:
+    if is_unchanged(existing, cs) and not force:
         return  # Content unchanged — skip
 
     # Close the read-only transaction before the first Telegram call below.
     await session.commit()
 
-    try:
-        await bot.edit_message_text(
-            chat_id=existing.chat_id,
-            message_id=existing.message_id,
-            text=text,
-            parse_mode="HTML",
-            reply_markup=reply_markup,
-            disable_web_page_preview=True,
-        )
-    except TelegramAPIError as e:
-        err = str(e).lower()
-        if "message is not modified" not in err:
-            if "message to edit not found" in err or "message_id_invalid" in err:
-                # The card is unrecoverable: it was the topic's opening message and
-                # a new one cannot take its place. Drop the record so the render
-                # jobs stop retrying; scripts/backfill_author_cards.py can restore it.
-                await delete_system_message(session, card_key(user_id))
-                await session.commit()
-                logger.warning(
-                    "Карточка автора user_id=%d потеряна (message_id=%d), запись удалена",
-                    user_id,
-                    existing.message_id,
-                )
-            else:
-                logger.warning(
-                    "Ошибка при обновлении карточки автора user_id=%d: %s", user_id, e
-                )
-            return
-        # "not modified" — the message already matches; just record the checksum.
-
-    await upsert_system_message(
+    # ``recreate_missing=False``: the card is unrecoverable when its message is
+    # gone — it was the topic's opening message and a new one cannot take its
+    # place. The helper drops the record so the render jobs stop retrying;
+    # scripts/backfill_author_cards.py can restore it.
+    await render_pinned_message(
+        bot,
         session,
-        card_key(user_id),
-        existing.chat_id,
-        existing.message_id,
+        key=card_key(user_id),
+        existing=existing,
+        text=text,
         payload=_payload(cs, existing),
+        chat_id=existing.chat_id,
+        what=f"карточки автора user_id={user_id}",
+        reply_markup=reply_markup,
+        recreate_missing=False,
     )
-    await session.commit()
-    logger.debug("Карточка автора user_id=%d обновлена", user_id)
 
 
 async def create_author_card_message(
@@ -216,29 +180,25 @@ async def create_author_card_message(
     reply_markup = author_card_kb(user)
     group_id = config.moderator_group_id
 
-    sent = await bot.send_message(
+    message_id = await send_and_pin(
+        bot,
         group_id,
         text,
-        message_thread_id=topic_id,
-        parse_mode="HTML",
+        what=f"карточку автора user_id={user.id}",
+        thread_id=topic_id,
         reply_markup=reply_markup,
-        disable_notification=True,
-        disable_web_page_preview=True,
     )
-    try:
-        await bot.pin_chat_message(group_id, sent.message_id, disable_notification=True)
-    except TelegramAPIError as e:
-        logger.warning("Не удалось закрепить карточку автора user_id=%d: %s", user.id, e)
 
+    # No commit here: the caller (``ensure_user_topic``) owns the transaction.
     await upsert_system_message(
         session,
         card_key(user.id),
         group_id,
-        sent.message_id,
-        payload={"checksum": _checksum(text, reply_markup), "opening": True},
+        message_id,
+        payload={"checksum": checksum(text, reply_markup), "opening": True},
     )
-    logger.info("Карточка автора user_id=%d создана (message_id=%d)", user.id, sent.message_id)
-    return sent.message_id
+    logger.info("Карточка автора user_id=%d создана (message_id=%d)", user.id, message_id)
+    return message_id
 
 
 def request_author_card(user_id: int) -> None:

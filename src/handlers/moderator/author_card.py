@@ -29,15 +29,11 @@ from services.author_card import build_author_card, request_author_card
 from states.moderator import AuthorCard
 from utils.formatting import user_mention
 from utils.html_entities import get_html_text
+from utils.render import chat_short
 
 logger = get_logger(__name__)
 
 router = Router()
-
-# Ровно та же формула, что и `_chat_short()` в services/topics_queue.py — приватную
-# функцию чужого модуля не тащим, дублируем однострочник.
-_chat_short = lambda group_id: str(abs(group_id))[3:]  # noqa: E731
-
 
 async def _load_target(session: AsyncSession, callback: CallbackQuery, callback_data: AuthorCardCB) -> User | None:
     """Resolve the author card's target user, alerting if it's gone."""
@@ -353,9 +349,8 @@ async def handle_user_lookup(
         return
 
     text = await build_author_card(session, target)
-    chat_short = _chat_short(config.moderator_group_id)
     topic_link = msg.AUTHOR_CARD_TOPIC_LINK.format(
-        url=f"https://t.me/c/{chat_short}/{topic.topic_id}"
+        url=f"https://t.me/c/{chat_short(config.moderator_group_id)}/{topic.topic_id}"
     )
     await message.answer(
         text + topic_link,

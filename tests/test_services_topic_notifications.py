@@ -7,9 +7,11 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from core.messages import TOPIC_NOTIFY_UNSCHEDULED
 from services import topic_notifications
 from tests.helpers import make_bot, make_submission, make_user
 from db.models import UserTopic
+from utils.formatting import user_mention
 
 
 # ── Helpers ────────────────────────────────────────────────────────
@@ -22,21 +24,21 @@ def _make_topic(user_id: int = 1, topic_id: int = 42) -> UserTopic:
     return t
 
 
-# ── _mod_display ────────────────────────────────────────────────────
+# ── user_mention (author display) ───────────────────────────────────
 
-def test_mod_display_with_username() -> None:
+def test_user_mention_with_username() -> None:
     user = make_user(username="alice")
-    assert topic_notifications._mod_display(user) == "@alice"
+    assert user_mention(user) == "@alice"
 
 
-def test_mod_display_without_username() -> None:
+def test_user_mention_without_username() -> None:
     user = make_user(username=None, full_name="Alice B")
-    assert topic_notifications._mod_display(user) == "Alice B"
+    assert user_mention(user) == "Alice B"
 
 
-def test_mod_display_escapes_html() -> None:
+def test_user_mention_escapes_html() -> None:
     user = make_user(username=None, full_name="<Alice>")
-    assert "&lt;Alice&gt;" in topic_notifications._mod_display(user)
+    assert "&lt;Alice&gt;" in user_mention(user)
 
 
 # ── _get_topic_id — no topic row ─────────────────────────────────
@@ -57,6 +59,62 @@ async def test_get_topic_id_returns_topic_id() -> None:
     with patch.object(topic_notifications, "get_user_topic", AsyncMock(return_value=_make_topic(topic_id=77))):
         result = await topic_notifications._get_topic_id(session, sub)
     assert result == 77
+
+
+# ── _send_to_sub ─────────────────────────────────────────────────
+
+async def test_send_to_sub_skips_when_no_topic() -> None:
+    bot = make_bot()
+    sub = make_submission(sub_id=5)
+
+    with patch.object(topic_notifications, "get_user_topic", AsyncMock(return_value=None)):
+        await topic_notifications._send_to_sub(bot, AsyncMock(), sub, "text")
+
+    bot.send_message.assert_not_awaited()
+
+
+async def test_send_to_sub_sends_to_author_topic() -> None:
+    bot = make_bot()
+    sub = make_submission(sub_id=5)
+
+    with patch.object(topic_notifications, "get_user_topic", AsyncMock(return_value=_make_topic(topic_id=64))):
+        await topic_notifications._send_to_sub(bot, AsyncMock(), sub, "hello")
+
+    bot.send_message.assert_awaited_once()
+    assert bot.send_message.call_args.kwargs["message_thread_id"] == 64
+    assert bot.send_message.call_args.kwargs["text"] == "hello"
+
+
+# ── _send_to_user ────────────────────────────────────────────────
+
+async def test_send_to_user_sends_to_user_topic() -> None:
+    bot = make_bot()
+    user = make_user(user_id=3)
+
+    with patch.object(topic_notifications, "get_user_topic", AsyncMock(return_value=_make_topic(topic_id=77))):
+        await topic_notifications._send_to_user(bot, AsyncMock(), user, "hello")
+
+    bot.send_message.assert_awaited_once()
+    assert bot.send_message.call_args.kwargs["message_thread_id"] == 77
+    assert bot.send_message.call_args.kwargs["text"] == "hello"
+
+
+async def test_send_to_user_without_topic_logs_only_when_requested(caplog) -> None:
+    bot = make_bot()
+    user = make_user(user_id=20)
+
+    with (
+        patch.object(topic_notifications, "get_user_topic", AsyncMock(return_value=None)),
+        caplog.at_level("DEBUG"),
+    ):
+        await topic_notifications._send_to_user(bot, AsyncMock(), user, "hi")
+        assert "нет темы" not in caplog.text
+        await topic_notifications._send_to_user(
+            bot, AsyncMock(), user, "hi", log_missing=True, log_name="notify_unbanned"
+        )
+
+    bot.send_message.assert_not_awaited()
+    assert "notify_unbanned: нет темы для user_id=20" in caplog.text
 
 
 # ── notify_caption_changed — diff content ────────────────────────
@@ -297,6 +355,8 @@ async def test_notify_unscheduled_sends_message() -> None:
     assert "#10" in text
     assert "снял" in text
     assert "с расписания" in text
+    # The text is built exactly as before the send-helper refactor.
+    assert text == TOPIC_NOTIFY_UNSCHEDULED.format(mod="@unscheduler", sub_id=10)
 
 
 # ── notify_banned ─────────────────────────────────────────────────
@@ -332,6 +392,38 @@ async def test_notify_unbanned_sends_message() -> None:
     assert "@pardner" in text
     assert "@unbanned_user" in text
     assert "разблокировал" in text
+
+
+async def test_notify_unbanned_without_topic_skips_send(caplog) -> None:
+    bot = make_bot()
+    unbanned_user = make_user(username="unbanned_user", user_id=20)
+    mod = make_user(username="pardner")
+
+    with (
+        patch.object(topic_notifications, "get_user_topic", AsyncMock(return_value=None)),
+        caplog.at_level("DEBUG"),
+    ):
+        await topic_notifications.notify_unbanned(bot, AsyncMock(), unbanned_user, mod)
+
+    bot.send_message.assert_not_awaited()
+    assert "notify_unbanned: нет темы для user_id=20" in caplog.text
+
+
+# ── notify_direct_from_moderator ──────────────────────────────────
+
+async def test_notify_direct_from_moderator_sends_to_user_topic() -> None:
+    bot = make_bot()
+    user = make_user(user_id=21)
+    mod = make_user(username="mod")
+
+    with patch.object(topic_notifications, "get_user_topic", AsyncMock(return_value=_make_topic(user_id=21, topic_id=66))):
+        await topic_notifications.notify_direct_from_moderator(bot, AsyncMock(), user, mod, text="hello")
+
+    bot.send_message.assert_awaited_once()
+    assert bot.send_message.call_args.kwargs["message_thread_id"] == 66
+    text = bot.send_message.call_args.kwargs["text"]
+    assert "@mod" in text
+    assert "hello" in text
 
 
 # ── Flood control: background re-send ─────────────────────────────

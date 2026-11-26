@@ -69,11 +69,11 @@ from db.queries import get_system_message, upsert_system_message
 from db.session import session_factory, shutdown_db
 from keyboards.moderator import author_card_kb
 from services.author_card import (
-    _checksum,
     build_author_card,
     card_key,
     create_author_card_message,
 )
+from utils.render import checksum
 
 logger = get_logger(__name__)
 
@@ -386,7 +386,7 @@ async def convert_topic(
         card_key(user.id),
         group_id,
         welcome_id,
-        payload={"checksum": _checksum(text, reply_markup), "opening": True},
+        payload={"checksum": checksum(text, reply_markup), "opening": True},
     )
     await session.commit()
     await drop_standalone_card(bot, existing, welcome_id)

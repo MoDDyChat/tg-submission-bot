@@ -327,26 +327,13 @@ async def cleanup_edit_locks_job(
 ) -> None:
     """Clean up expired edit locks and notify affected topics."""
     from services.edit_lock import cleanup_expired_locks
-    from services import topics
-    from db.queries import get_submission_with_user
+    from services.roles import repaint_released_cards
 
     async with session_factory() as session:
         expired = await cleanup_expired_locks(session)
         await session.commit()
 
-    for lock in expired:
-        if lock.resource_type != "submission":
-            continue
-        try:
-            sub_id = int(lock.resource_id)
-        except ValueError:
-            continue
-        async with session_factory() as session:
-            sub = await get_submission_with_user(session, sub_id)
-            if sub is not None:
-                await topics.update_submission_card(bot, session, sub)
-                await topics.request_topic_title_sync(session, sub.user.id)
-            await session.commit()
+    await repaint_released_cards(bot, session_factory, expired)
 
 
 async def cleanup_moderator_invites_job(

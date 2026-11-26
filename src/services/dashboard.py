@@ -23,11 +23,9 @@ concurrent rendering across multiple processes.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 from datetime import datetime, timedelta, timezone
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramAPIError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -44,9 +42,10 @@ from db.queries import (
     get_user_by_id,
     get_user_by_telegram_id,
     list_dead_publications,
-    upsert_system_message,
 )
+from services.pinned_message import is_unchanged, render_pinned_message
 from utils.formatting import user_mention
+from utils.render import checksum
 
 logger = get_logger(__name__)
 
@@ -56,10 +55,6 @@ _FORCE_RENDER_INTERVAL = 300  # forced self-heal, even if not dirty
 _dirty: bool = False
 _last_render_at: float = 0.0  # loop.time()
 _render_lock = asyncio.Lock()
-
-
-def _checksum(text: str) -> str:
-    return hashlib.md5(text.encode()).hexdigest()  # noqa: S324 (non-security checksum)
 
 
 def request_dashboard() -> None:
@@ -146,85 +141,24 @@ async def _render_dashboard_inner(
     # ``bot.me()`` is cached by aiogram after the first call — no extra API traffic.
     legend = build_topic_nav_legend((await bot.me()).username or "")
     text = await _build_dashboard_text(session, legend)
-    cs = _checksum(text)
+    cs = checksum(text)
 
-    if (
-        existing is not None
-        and existing.payload
-        and existing.payload.get("checksum") == cs
-        and not force
-    ):
+    if is_unchanged(existing, cs) and not force:
         return  # Content unchanged — skip
 
     # Close the read-only transaction before the first Telegram call below.
     await session.commit()
 
-    if existing is not None:
-        # Try to edit in place
-        try:
-            await bot.edit_message_text(
-                chat_id=existing.chat_id,
-                message_id=existing.message_id,
-                text=text,
-                parse_mode="HTML",
-                disable_web_page_preview=True,
-            )
-            await upsert_system_message(
-                session,
-                _DASHBOARD_KEY,
-                existing.chat_id,
-                existing.message_id,
-                payload={"checksum": cs},
-            )
-            await session.commit()
-            logger.debug("Дашборд обновлён")
-            return
-        except TelegramAPIError as e:
-            err = str(e).lower()
-            if "message is not modified" in err:
-                await upsert_system_message(
-                    session,
-                    _DASHBOARD_KEY,
-                    existing.chat_id,
-                    existing.message_id,
-                    payload={"checksum": cs},
-                )
-                await session.commit()
-                return
-            if (
-                "message to edit not found" not in err
-                and "message_id_invalid" not in err
-            ):
-                logger.warning("Ошибка при обновлении дашборда: %s", e)
-                return
-            logger.info(
-                "Сообщение дашборда не найдено (message_id=%d), пересоздаём",
-                existing.message_id,
-            )
-        # Fall through to create a new message
-
-    group_id = config.moderator_group_id
-    sent = await bot.send_message(
-        group_id,
-        text,
-        parse_mode="HTML",
-        disable_notification=True,
-        disable_web_page_preview=True,
-    )
-    try:
-        await bot.pin_chat_message(group_id, sent.message_id, disable_notification=True)
-    except TelegramAPIError as e:
-        logger.warning("Не удалось закрепить дашборд: %s", e)
-
-    await upsert_system_message(
+    await render_pinned_message(
+        bot,
         session,
-        _DASHBOARD_KEY,
-        group_id,
-        sent.message_id,
+        key=_DASHBOARD_KEY,
+        existing=existing,
+        text=text,
         payload={"checksum": cs},
+        chat_id=config.moderator_group_id,
+        what="дашборда",
     )
-    await session.commit()
-    logger.info("Дашборд создан (message_id=%d)", sent.message_id)
 
 
 async def render_dashboard(bot: Bot, session: AsyncSession, *, force: bool = False) -> None:

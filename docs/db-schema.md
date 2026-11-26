@@ -152,6 +152,7 @@ The table stores no caption: the publisher always reads the live `submissions.ca
 |-----|-----------|
 | `general:legend` | Status-legend message in the forum's General topic |
 | `general:queue:00`, `general:queue:01`, ... | Queue board chunks in the General topic; the number of chunks is dynamic |
+| `general:schedule`, `general:schedule:01`, ... | Schedule board parts in the General topic: the first part keeps the unsuffixed key; the number of parts is dynamic |
 | `general:stats` | Dashboard: pinned stats summary in the General topic (`services/dashboard.py`) |
 | `user:<id>:card` | Author card: pinned per-author summary message in their forum topic, keyed by `users.id` (`services/author_card.py`) |
 

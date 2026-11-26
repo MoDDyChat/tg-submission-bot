@@ -115,13 +115,14 @@ tg-submission-bot/
     │   ├── publisher.py          # Publishing to the channel + notifying the viewer + finalizing the card; idempotency; retry (3 attempts); marks the queue board dirty after publishing
     │   ├── scheduler.py          # APScheduler wrapper + restoring jobs from the DB; topic_title_sync_job processes one outbox task/10s, reconcile every 10 min only queues drift; topic_cards_recover_job every minute reposts cards never sent by intake
     │   ├── topics.py             # Forum topics service: cards, transactional request_topic_title_sync, outbox consumer, DB-only reconcile, ensure_general_topic_nav
-    │   ├── topics_queue.py       # Queue board: dirty-marker + 60s coalescing tick with 5min self-heal (probes one unchanged chunk per pass, round-robin); flood control ends the pass and defers ticks for retry_after; builds/updates general:queue:NN messages in the General topic; idempotency via MD5; asyncio.Lock against concurrent calls
+    │   ├── topics_queue.py       # Queue board: dirty-marker + 60s coalescing tick with 5min self-heal (probes one unchanged chunk per pass, round-robin); flood control ends the pass and defers ticks for retry_after; builds/updates general:queue:NN messages in the General topic; also renders the multi-part schedule board (general:schedule, general:schedule:NN); idempotency via MD5; asyncio.Lock per board against concurrent calls
     │   ├── edit_lock.py          # Optimistic edit locks: acquire/extend/release/force_release + cleanup
     │   ├── admin_notifications.py # Sends DM notifications to all is_admin users on preset/section CRUD
     │   ├── topic_notifications.py # In-topic notifications (published, rejected, message from mod); flood/network errors re-sent from a background task (≤4 attempts, ≤120 s)
     │   ├── media_append.py       # Медиа-менеджер: append_albums (AlbumBuffer) + per-submission write locks
     │   ├── submission_intake.py  # Приём постов зрителя: intake_albums (AlbumBuffer), submit_single_media/submit_text
     │   ├── album_buffer.py       # AlbumBuffer — общий буфер медиагрупп (словари, per-group lock, TTL, ожидание, сортировка)
+    │   ├── pinned_message.py     # Общий цикл закреплённых сообщений: edit / пересоздание / send_and_pin / запись system_messages
     │   ├── author_card.py        # Pinned author card — the opening message of their forum topic; coalesced render job + reconcile self-heal
     │   └── dashboard.py          # Pinned General-topic message: stats + legend + commands; own coalesced render job
     │
@@ -133,6 +134,7 @@ tg-submission-bot/
         ├── formatting.py      # HTML formatting for previews, summaries, moderator channel text; STATUS_MAP; get_html_caption()/get_html_text() — converting entities → HTML on save
         ├── tags.py            # format_tags_line(), compose_caption(), validate_caption_length() (1024 for media, 4096 for text-only; counts plain text after stripping HTML)
         ├── diffs.py           # Caption diff rendering for notifications
+        ├── render.py          # checksum() закреплённых сообщений и chat_short() для ссылок t.me/c/
         └── html_entities.py   # HTML entity encoding/decoding helpers
 
 logs/                          # Log files (in .gitignore, created at project root)
@@ -196,6 +198,9 @@ dp.include_routers(
 | `_ensure_submission_lock(...)` и `_extend_submission_lock_from_state(...)` | `handlers/moderator/_helpers.py` | все обработчики поста: `edit.py`, `reject.py`, `ban.py`, `publish_now.py`, `media.py`, `schedule.py`, `tag_wizard.py` |
 | `edit_or_send_tracked(...)` | `handlers/moderator/_helpers.py` | `management.py` (`management_message_id`), `tag_wizard.py` (`wizard_message_id`) |
 | `MEDIA_TYPES` + `input_media_class()` / `send_method_name()` / `answer_method_name()` | `utils/media.py` | `services/publisher.py`, `services/topics.py`, `handlers/moderator/view.py` |
+| `render_pinned_message()` / `send_and_pin()` / `is_unchanged()` | `services/pinned_message.py` | `services/dashboard.py`, `services/topics_queue.py` (очередь и расписание), `services/author_card.py` |
+| `checksum()` / `chat_short()` | `utils/render.py` | `checksum` — все закреплённые доски и карточка автора; `chat_short` — `services/topics_queue.py`, `handlers/moderator/author_card.py`; `checksum` берут и `scripts/relocate_dashboard.py`, `scripts/backfill_author_cards.py` |
+| `repaint_released_cards()` | `services/roles.py` | снятие роли и `cleanup_edit_locks_job` (`services/scheduler.py`) |
 | `AlbumBuffer` | `services/album_buffer.py` | `services/submission_intake.py` (`intake_albums`), `services/media_append.py` (`append_albums`) |
 | `render_submission_view()` | `handlers/moderator/view.py` | все хендлеры напрямую; псевдонима `_send_submission_view` больше нет |
 
@@ -205,6 +210,15 @@ dp.include_routers(
 
 **`AlbumBuffer`** — один параметризуемый буфер медиагрупп вместо двух наборов словарей. `add(message, on_first)` кладёт сообщение в группу и вызывает `on_first(group_id)` один раз на группу (там создаётся задача-финализатор); `drop_stale()` убирает группы старше `ttl` (300 с); `take(group_id)` забирает группу и возвращает сообщения, отсортированные по `message_id`; `clear()` — для тестов и graceful shutdown. `wait` (2 с) — сколько ждать досылки альбома. Ожидание, TTL и per-group `asyncio.Lock` — внутри буфера; сам финализатор передаётся снаружи, поэтому `submission_intake` и `media_append` используют один класс, но остаются разными пайплайнами. `wait_for_pending_groups()` (`services/submission_intake.py`, вызывается из `core/bot.py` при остановке) и сброс состояния в тестах (`reset_intake_albums()` / `reset_append_albums()`) продолжают работать; старые имена `reset_media_group_buffers` / `reset_append_buffers` резолвятся в них через модульный `__getattr__`, чтобы общая фикстура не зависела от переименования.
 
+**Закреплённые сообщения (`services/pinned_message.py`).** Дашборд, доска очереди, доска расписания и карточка автора держат по одному сообщению на ключ в `system_messages`. Вызывающий код сам пропускает неизменившееся (`is_unchanged(row, checksum)`, кроме принудительных проходов) и коммитит read-only транзакцию, после чего зовёт `render_pinned_message()`:
+
+- запись есть → `editMessageText`; успех и `message is not modified` одинаково записывают `payload` и коммитят;
+- `message to edit not found` / `message_id_invalid` → новое сообщение; при `recreate_missing=False` (карточка автора) запись вместо этого удаляется, а без записи ничего не отправляется;
+- прочие `TelegramAPIError` — warning, возврат `None`; `TelegramRetryAfter` пробрасывается только при `raise_retry_after=True` (очередь и расписание);
+- `send_and_pin()` отправляет и закрепляет; `TelegramAPIError` от `pin_chat_message` только логируется, поэтому `message_id` всё равно записывается и следующий проход не создаёт дубль. `send_and_pin()` сам не пишет в БД: `create_author_card_message()` использует его напрямую и оставляет коммит вызывающему.
+
+`checksum(text, kb=None)` — MD5 текста, а при наличии клавиатуры — текста вместе с её `model_dump()`; смена формата инвалидирует все сохранённые хеши.
+
 Точечные общие куски рядом: `_finish_reject()` (`handlers/moderator/reject.py`) — атомарный reject со всеми побочными эффектами, общий для путей «с причиной» и «тихого» отказа; `_banned_reply()` (`handlers/viewer.py`) — один ответ забаненному зрителю для текста, одиночного медиа и альбома. Обёртки `admin_notifications.actor_display()` больше нет — везде прямой `utils.formatting.user_mention()`.
 
 `_helpers.py` не импортирует `view.py` (и наоборот): `render_submission_view` берётся из `handlers.moderator.view`, а `TERMINAL_STATUSES` — из `db.models`, так что циклический импорт между ними невозможен.
@@ -213,7 +227,7 @@ dp.include_routers(
 
 ## Author card and dashboard
 
-Both `services/author_card.py` and `services/dashboard.py` mirror the queue board's render pattern (build text in a read-only transaction → commit → talk to Telegram → record the result), but each keeps its **own** dirty-flag/render-job pair instead of hanging off the queue board's events:
+Both `services/author_card.py` and `services/dashboard.py` use the same render pattern as the queue board (build text in a read-only transaction → commit → `render_pinned_message()`, which talks to Telegram and records the result), but each keeps its **own** dirty-flag/render-job pair instead of hanging off the queue board's events:
 
 - **Author card** — the **opening message** of the author's forum topic (`user:<id>:card` in `system_messages`), pinned, showing submission stats, ban state and the moderator note. It is created in exactly two places: `create_author_card_message()` when the topic itself is created (`services/topics.ensure_user_topic`, welcome text only as a fallback if that fails), and `scripts/backfill_author_cards.py` for topics that predate the change. `render_author_card()` **only edits in place** and returns silently when no card is registered — otherwise a restart would fire one new message into every existing topic at once. A card whose message is gone cannot be replaced (its slot as the first message is fixed), so the record is dropped and the backfill script restores it. The record's `payload.opening` flag marks a card that is a topic's first message and survives every re-render. `request_author_card(user_id)` marks a user dirty (in-memory, no IO); `author_card_render_job` (every 60s) drains up to 10 dirty cards per pass with a 0.5s delay between edits; `author_card_reconcile_job` (every 10 min) walks `user_topics` in cursor-paginated batches and re-marks authors dirty as a self-heal for a lost in-memory set.
 - **Dashboard** — the single pinned message of the General topic (`general:stats`), carrying three blocks: stats summary (all-time submitted/published totals with distinct-author counts, pending/scheduled/dead counts, 7-day published total, active edit locks), status legend, and moderator commands. The legend used to be its own pin (`general:legend`); `services/topics.cleanup_legacy_legend_pin()` unpins and deletes that message at startup and drops its row, so the General topic keeps one pin. `request_dashboard()` marks the dashboard dirty; `dashboard_render_job` (every 60s) coalesces any number of dirty flags into at most one render, and force-renders every 5 minutes even if not dirty (self-heal).

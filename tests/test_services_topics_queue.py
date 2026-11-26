@@ -5,7 +5,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock
 
 
-from services import topics_queue
+from services import pinned_message, topics_queue
 from utils import formatting
 
 
@@ -172,7 +172,7 @@ async def test_empty_queue_creates_one_chunk(monkeypatch) -> None:
     monkeypatch.setattr(topics_queue, "_build_queue_lines", AsyncMock(return_value=[]))
     monkeypatch.setattr(topics_queue, "list_system_messages_by_prefix", AsyncMock(return_value=[]))
     upsert = AsyncMock()
-    monkeypatch.setattr(topics_queue, "upsert_system_message", upsert)
+    monkeypatch.setattr(pinned_message, "upsert_system_message", upsert)
     monkeypatch.setattr(topics_queue, "delete_system_message", AsyncMock())
     monkeypatch.setattr(topics_queue.config, "moderator_group_id", -1001234567890)
 
@@ -191,7 +191,7 @@ async def test_surplus_chunks_deleted_on_shrink(monkeypatch) -> None:
     session = AsyncMock()
 
     chunk_text = "<b>Очередь постов в предложке:</b>\n<b>1</b>. line"
-    cs = topics_queue._checksum(chunk_text)
+    cs = topics_queue.checksum(chunk_text)
 
     # Two existing chunks, but current content only yields one chunk
     existing = [
@@ -201,7 +201,7 @@ async def test_surplus_chunks_deleted_on_shrink(monkeypatch) -> None:
 
     monkeypatch.setattr(topics_queue, "_build_queue_lines", AsyncMock(return_value=["<b>1</b>. line"]))
     monkeypatch.setattr(topics_queue, "list_system_messages_by_prefix", AsyncMock(return_value=existing))
-    monkeypatch.setattr(topics_queue, "upsert_system_message", AsyncMock())
+    monkeypatch.setattr(pinned_message, "upsert_system_message", AsyncMock())
     delete_msg = AsyncMock()
     monkeypatch.setattr(topics_queue, "delete_system_message", delete_msg)
     monkeypatch.setattr(topics_queue.config, "moderator_group_id", -100999)
@@ -219,14 +219,14 @@ async def test_event_driven_path_skips_unchanged_checksum(monkeypatch) -> None:
     session = AsyncMock()
 
     chunk_text = "Очередь пуста."
-    cs = topics_queue._checksum(chunk_text)
+    cs = topics_queue.checksum(chunk_text)
     existing = [
         _make_system_message("general:queue:00", -100999, 7, {"checksum": cs}),
     ]
 
     monkeypatch.setattr(topics_queue, "_build_queue_lines", AsyncMock(return_value=[]))
     monkeypatch.setattr(topics_queue, "list_system_messages_by_prefix", AsyncMock(return_value=existing))
-    monkeypatch.setattr(topics_queue, "upsert_system_message", AsyncMock())
+    monkeypatch.setattr(pinned_message, "upsert_system_message", AsyncMock())
     monkeypatch.setattr(topics_queue, "delete_system_message", AsyncMock())
     monkeypatch.setattr(topics_queue.config, "moderator_group_id", -100999)
 
@@ -242,7 +242,7 @@ async def test_self_heal_recreates_deleted_chunk_despite_same_checksum(monkeypat
     session = AsyncMock()
 
     chunk_text = "Очередь пуста."
-    cs = topics_queue._checksum(chunk_text)
+    cs = topics_queue.checksum(chunk_text)
     existing = [
         _make_system_message("general:queue:00", -100999, 99, {"checksum": cs}),
     ]
@@ -259,7 +259,7 @@ async def test_self_heal_recreates_deleted_chunk_despite_same_checksum(monkeypat
     monkeypatch.setattr(topics_queue, "_build_queue_lines", AsyncMock(return_value=[]))
     monkeypatch.setattr(topics_queue, "list_system_messages_by_prefix", AsyncMock(return_value=existing))
     upsert = AsyncMock()
-    monkeypatch.setattr(topics_queue, "upsert_system_message", upsert)
+    monkeypatch.setattr(pinned_message, "upsert_system_message", upsert)
     monkeypatch.setattr(topics_queue, "delete_system_message", AsyncMock())
     monkeypatch.setattr(topics_queue.config, "moderator_group_id", -100999)
 
@@ -276,12 +276,12 @@ def _patch_three_unchanged_chunks(monkeypatch) -> None:
     lines = [f"<b>{i}</b>. line" for i in range(1, 3 * topics_queue._QUEUE_MAX_LINES_PER_CHUNK + 1)]
     chunks = topics_queue._chunk_lines(lines)
     existing = [
-        _make_system_message(topics_queue._queue_key(i), -100999, 10 + i, {"checksum": topics_queue._checksum(c)})
+        _make_system_message(topics_queue._queue_key(i), -100999, 10 + i, {"checksum": topics_queue.checksum(c)})
         for i, c in enumerate(chunks)
     ]
     monkeypatch.setattr(topics_queue, "_build_queue_lines", AsyncMock(return_value=lines))
     monkeypatch.setattr(topics_queue, "list_system_messages_by_prefix", AsyncMock(return_value=existing))
-    monkeypatch.setattr(topics_queue, "upsert_system_message", AsyncMock())
+    monkeypatch.setattr(pinned_message, "upsert_system_message", AsyncMock())
     monkeypatch.setattr(topics_queue, "delete_system_message", AsyncMock())
     monkeypatch.setattr(topics_queue.config, "moderator_group_id", -100999)
     monkeypatch.setattr(topics_queue, "_probe_counter", 0)
@@ -344,9 +344,9 @@ async def test_empty_schedule_creates_message(monkeypatch) -> None:
     bot.send_message.return_value = sent_msg
 
     monkeypatch.setattr(topics_queue, "_build_schedule_lines", AsyncMock(return_value=[]))
-    monkeypatch.setattr(topics_queue, "get_system_message", AsyncMock(return_value=None))
+    monkeypatch.setattr(topics_queue, "list_system_messages_by_prefix", AsyncMock(return_value=[]))
     upsert = AsyncMock()
-    monkeypatch.setattr(topics_queue, "upsert_system_message", upsert)
+    monkeypatch.setattr(pinned_message, "upsert_system_message", upsert)
     monkeypatch.setattr(topics_queue.config, "moderator_group_id", -1001234567890)
 
     await topics_queue._render_schedule_inner(bot, session)
@@ -363,12 +363,12 @@ async def test_schedule_skips_unchanged_checksum(monkeypatch) -> None:
     bot = AsyncMock()
     session = AsyncMock()
 
-    cs = topics_queue._checksum(topics_queue._build_schedule_text([]))
+    cs = topics_queue.checksum(topics_queue._build_schedule_chunks([])[0])
     existing = _make_system_message("general:schedule", -100999, 7, {"checksum": cs})
 
     monkeypatch.setattr(topics_queue, "_build_schedule_lines", AsyncMock(return_value=[]))
-    monkeypatch.setattr(topics_queue, "get_system_message", AsyncMock(return_value=existing))
-    monkeypatch.setattr(topics_queue, "upsert_system_message", AsyncMock())
+    monkeypatch.setattr(topics_queue, "list_system_messages_by_prefix", AsyncMock(return_value=[existing]))
+    monkeypatch.setattr(pinned_message, "upsert_system_message", AsyncMock())
     monkeypatch.setattr(topics_queue.config, "moderator_group_id", -100999)
 
     await topics_queue._render_schedule_inner(bot, session, force_reconcile=False)
@@ -385,9 +385,9 @@ async def test_schedule_updates_existing_message_on_checksum_mismatch(monkeypatc
     existing = _make_system_message("general:schedule", -100999, 7, {"checksum": "old_cs"})
 
     monkeypatch.setattr(topics_queue, "_build_schedule_lines", AsyncMock(return_value=["1. line"]))
-    monkeypatch.setattr(topics_queue, "get_system_message", AsyncMock(return_value=existing))
+    monkeypatch.setattr(topics_queue, "list_system_messages_by_prefix", AsyncMock(return_value=[existing]))
     upsert = AsyncMock()
-    monkeypatch.setattr(topics_queue, "upsert_system_message", upsert)
+    monkeypatch.setattr(pinned_message, "upsert_system_message", upsert)
     monkeypatch.setattr(topics_queue.config, "moderator_group_id", -100999)
 
     await topics_queue._render_schedule_inner(bot, session)
@@ -413,9 +413,9 @@ async def test_schedule_recreates_deleted_message(monkeypatch) -> None:
     bot.send_message.return_value = sent_msg
 
     monkeypatch.setattr(topics_queue, "_build_schedule_lines", AsyncMock(return_value=["1. line"]))
-    monkeypatch.setattr(topics_queue, "get_system_message", AsyncMock(return_value=existing))
+    monkeypatch.setattr(topics_queue, "list_system_messages_by_prefix", AsyncMock(return_value=[existing]))
     upsert = AsyncMock()
-    monkeypatch.setattr(topics_queue, "upsert_system_message", upsert)
+    monkeypatch.setattr(pinned_message, "upsert_system_message", upsert)
     monkeypatch.setattr(topics_queue.config, "moderator_group_id", -100999)
 
     await topics_queue._render_schedule_inner(bot, session, force_reconcile=True)
@@ -448,15 +448,13 @@ def test_day_header_past_date_marked_overdue() -> None:
     assert "Просрочено, 14 июня" in header
 
 
-async def test_build_schedule_text_format() -> None:
-    """_build_schedule_text formatting."""
-    result_with_lines = topics_queue._build_schedule_text(["1. line"])
-    assert "<b>Запланированные посты:</b>" in result_with_lines
-    assert "1. line" in result_with_lines
+def test_build_schedule_chunks_preserves_single_chunk_format() -> None:
+    lines = ["1. line", "", "<b>── 15 июня ──</b>"]
+    chunks = topics_queue._build_schedule_chunks(lines)
+    assert chunks == ["📅 <b>Запланированные посты:</b>\n\n" + "\n".join(lines)]
 
-    result_empty = topics_queue._build_schedule_text([])
-    assert "<b>Запланированные посты:</b>" in result_empty
-    assert "В данный момент ничего не запланировано." in result_empty
+    empty = topics_queue._build_schedule_chunks([])[0]
+    assert "В данный момент ничего не запланировано." in empty
 
 
 # ---------------------------------------------------------------------------
@@ -542,13 +540,13 @@ def _patch_board(monkeypatch, old_lines: list[str], new_lines: list[str]) -> Non
     existing = [
         _make_system_message(
             topics_queue._queue_key(i), -100999, 10 + i,
-            {"checksum": topics_queue._checksum(text)},
+            {"checksum": topics_queue.checksum(text)},
         )
         for i, text in enumerate(topics_queue._chunk_lines(old_lines))
     ]
     monkeypatch.setattr(topics_queue, "_build_queue_lines", AsyncMock(return_value=new_lines))
     monkeypatch.setattr(topics_queue, "list_system_messages_by_prefix", AsyncMock(return_value=existing))
-    monkeypatch.setattr(topics_queue, "upsert_system_message", AsyncMock())
+    monkeypatch.setattr(pinned_message, "upsert_system_message", AsyncMock())
     monkeypatch.setattr(topics_queue, "delete_system_message", AsyncMock())
     monkeypatch.setattr(topics_queue.config, "moderator_group_id", -100999)
     monkeypatch.setattr(topics_queue, "_probe_counter", 0)
@@ -587,7 +585,7 @@ async def test_capped_pass_converges_over_following_passes(monkeypatch) -> None:
         else:
             row.payload = payload
 
-    monkeypatch.setattr(topics_queue, "upsert_system_message", AsyncMock(side_effect=record))
+    monkeypatch.setattr(pinned_message, "upsert_system_message", AsyncMock(side_effect=record))
     bot = AsyncMock()
 
     passes = 0

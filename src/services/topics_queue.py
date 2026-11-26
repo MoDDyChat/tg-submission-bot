@@ -3,8 +3,9 @@
 The queue is rendered as one or more pinned messages in the moderator group's General
 topic, each message holding at most ``_QUEUE_MAX_LINES_PER_CHUNK`` entries.
 
-Message IDs are tracked in ``system_messages`` under the prefix ``general:queue:``.
-A checksum stored in ``payload`` enables skip-if-unchanged idempotency.
+Message IDs are tracked in ``system_messages`` under the queue prefix and schedule keys.
+A checksum stored in ``payload`` enables skip-if-unchanged idempotency; the schedule
+board is split into multiple messages when needed.
 
 IMPORTANT: This service is designed for **single-process** bots only.
 The ``_render_lock`` is a process-local asyncio.Lock and will not prevent
@@ -14,7 +15,6 @@ concurrent rendering across multiple processes.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import html
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
@@ -32,11 +32,11 @@ from core.topic_status_config import get_style
 from db.models import Publication, Submission, UserTopic
 from db.queries import (
     delete_system_message,
-    get_system_message,
     list_system_messages_by_prefix,
-    upsert_system_message,
 )
+from services.pinned_message import is_unchanged, render_pinned_message
 from utils.formatting import format_author_name
+from utils.render import chat_short, checksum
 
 logger = get_logger(__name__)
 
@@ -62,6 +62,8 @@ _probe_counter: int = 0
 _render_lock = asyncio.Lock()
 
 _SCHEDULE_KEY = "general:schedule"
+_SCHEDULE_CHUNK_LIMIT = 4000
+_SCHEDULE_MAX_AUTHOR_CHARS = 200
 _schedule_render_lock = asyncio.Lock()
 
 # Locale-independent Russian day names for the schedule board headers
@@ -70,11 +72,6 @@ _MONTHS_GENITIVE = (
     "июля августа сентября октября ноября декабря"
 ).split()
 _WEEKDAYS_SHORT = "пн вт ср чт пт сб вс".split()
-
-
-def _chat_short(group_id: int) -> str:
-    """Strip the -100 prefix from a supergroup ID for t.me/c/ deep links."""
-    return str(abs(group_id))[3:]
 
 
 def _topic_link(chat_short: str, topic_id: int | None, sub: Submission) -> str:
@@ -101,10 +98,6 @@ def _queue_key(idx: int) -> str:
     return f"{_QUEUE_KEY_PREFIX}{idx:02d}"
 
 
-def _checksum(text: str) -> str:
-    return hashlib.md5(text.encode()).hexdigest()  # noqa: S324 (non-security checksum)
-
-
 def _queue_line(
     idx: int, local_date: str, author: str, sub_id: int, link: str, status: str
 ) -> str:
@@ -116,7 +109,7 @@ async def _build_queue_lines(session: AsyncSession) -> list[str]:
     """Build a list of formatted queue entry strings, one per active submission."""
     tz = ZoneInfo(config.timezone)
     group_id = config.moderator_group_id
-    chat_short = _chat_short(group_id)
+    short = chat_short(group_id)
 
     result = await session.execute(
         select(Submission)
@@ -150,7 +143,7 @@ async def _build_queue_lines(session: AsyncSession) -> list[str]:
         else:
             local_date = "—"
 
-        link = _topic_link(chat_short, topics_by_user.get(sub.user_id), sub)
+        link = _topic_link(short, topics_by_user.get(sub.user_id), sub)
 
         lines.append(_queue_line(i, local_date, author, sub.id, link, sub.status))
 
@@ -204,15 +197,10 @@ async def _render_queue_inner(
     edits = 0
     for idx, chunk_text in enumerate(chunks):
         key = _queue_key(idx)
-        cs = _checksum(chunk_text)
+        cs = checksum(chunk_text)
         existing_row = next((r for r in existing if r.key == key), None)
 
-        if (
-            existing_row is not None
-            and existing_row.payload
-            and existing_row.payload.get("checksum") == cs
-            and idx != probe_idx
-        ):
+        if is_unchanged(existing_row, cs) and idx != probe_idx:
             continue  # Content unchanged — skip
 
         if edits >= _QUEUE_MAX_EDITS_PER_PASS:
@@ -220,71 +208,17 @@ async def _render_queue_inner(
             break
         edits += 1
 
-        if existing_row is not None:
-            # Try to edit in place
-            try:
-                await bot.edit_message_text(
-                    chat_id=existing_row.chat_id,
-                    message_id=existing_row.message_id,
-                    text=chunk_text,
-                    parse_mode="HTML",
-                    disable_web_page_preview=True,
-                )
-                await upsert_system_message(
-                    session,
-                    key,
-                    existing_row.chat_id,
-                    existing_row.message_id,
-                    payload={"checksum": cs},
-                )
-                await session.commit()
-                logger.debug("Очередь [%s] обновлена", key)
-                continue
-            except TelegramRetryAfter:
-                raise
-            except TelegramAPIError as e:
-                err = str(e).lower()
-                if "message is not modified" in err:
-                    await upsert_system_message(
-                        session,
-                        key,
-                        existing_row.chat_id,
-                        existing_row.message_id,
-                        payload={"checksum": cs},
-                    )
-                    await session.commit()
-                    continue
-                if (
-                    "message to edit not found" not in err
-                    and "message_id_invalid" not in err
-                ):
-                    logger.warning("Ошибка при обновлении очереди [%s]: %s", key, e)
-                    continue
-                logger.info(
-                    "Сообщение очереди [%s] не найдено (message_id=%d), пересоздаём",
-                    key,
-                    existing_row.message_id,
-                )
-                # Fall through to create a new message
-
-        # Create new message
-        sent = await bot.send_message(
-            group_id,
-            chunk_text,
-            parse_mode="HTML",
-            disable_notification=True,
-            disable_web_page_preview=True,
-        )
-        await bot.pin_chat_message(group_id, sent.message_id, disable_notification=True)
-        await upsert_system_message(
+        await render_pinned_message(
+            bot,
             session,
-            key,
-            group_id,
-            sent.message_id,
+            key=key,
+            existing=existing_row,
+            text=chunk_text,
             payload={"checksum": cs},
+            chat_id=group_id,
+            what=f"очереди [{key}]",
+            raise_retry_after=True,
         )
-        await session.commit()
-        logger.info("Очередь [%s] создана (message_id=%d)", key, sent.message_id)
 
     # Delete surplus chunks (queue shrank)
     for extra_row in existing:
@@ -391,7 +325,7 @@ async def _build_schedule_lines(session: AsyncSession) -> list[str]:
     """
     tz = ZoneInfo(config.timezone)
     group_id = config.moderator_group_id
-    chat_short = _chat_short(group_id)
+    short = chat_short(group_id)
 
     result = await session.execute(
         select(Publication)
@@ -426,8 +360,12 @@ async def _build_schedule_lines(session: AsyncSession) -> list[str]:
             if sub.user
             else f"user:{sub.user_id}"
         )
+        # Telegram limits message length by characters; formatting width does not
+        # bound combining marks, and HTML escaping can expand special characters.
+        if len(raw_author) > _SCHEDULE_MAX_AUTHOR_CHARS:
+            raw_author = raw_author[:_SCHEDULE_MAX_AUTHOR_CHARS] + "…"
         author = html.escape(raw_author)
-        link = _topic_link(chat_short, topics_by_user.get(sub.user_id), sub)
+        link = _topic_link(short, topics_by_user.get(sub.user_id), sub)
 
         if pub.dead_at is not None:
             dead_lines.append(
@@ -459,102 +397,113 @@ async def _build_schedule_lines(session: AsyncSession) -> list[str]:
     return lines
 
 
-def _build_schedule_text(lines: list[str]) -> str:
-    """Format schedule lines into the final message text."""
+def _schedule_key(idx: int) -> str:
+    return _SCHEDULE_KEY if idx == 0 else f"{_SCHEDULE_KEY}:{idx:02d}"
+
+
+def _build_schedule_chunks(lines: list[str]) -> list[str]:
+    """Split schedule lines into Telegram-safe messages, preserving the old first chunk."""
     header = "📅 <b>Запланированные посты:</b>"
     if not lines:
-        return header + "\n" + "В данный момент ничего не запланировано."
-    return header + "\n\n" + "\n".join(lines)
+        return [header + "\n" + "В данный момент ничего не запланировано."]
+
+    def format_chunk(part: list[str], idx: int) -> str:
+        joined = "\n".join(part)
+        return f"{header}\n\n{joined}" if idx == 0 else joined
+
+    chunks: list[str] = []
+    part: list[str] = []
+    for line in lines:
+        candidate = part + [line]
+        if len(format_chunk(candidate, len(chunks))) <= _SCHEDULE_CHUNK_LIMIT:
+            part = candidate
+            continue
+
+        if not part:
+            # Author names are capped before escaping, so individual schedule rows
+            # fit comfortably; this protects against an unexpected oversized line.
+            part = [line]
+            continue
+
+        while part and not part[-1]:
+            part.pop()
+        chunks.append(format_chunk(part, len(chunks)))
+        part = [] if not line else [line]
+
+    # Trim empty lines only at part boundaries: a single-part board must stay
+    # byte-identical to the pre-chunking format (dead-only boards end with "").
+    if chunks:
+        while part and not part[0]:
+            part.pop(0)
+        while part and not part[-1]:
+            part.pop()
+    if part:
+        chunks.append(format_chunk(part, len(chunks)))
+    return chunks
 
 
 async def _render_schedule_inner(
     bot: Bot, session: AsyncSession, *, force_reconcile: bool = False
 ) -> None:
-    existing = await get_system_message(session, _SCHEDULE_KEY)
-    lines = await _build_schedule_lines(session)
-    text = _build_schedule_text(lines)
-    cs = _checksum(text)
-
-    if (
-        existing is not None
-        and existing.payload
-        and existing.payload.get("checksum") == cs
-        and not force_reconcile
-    ):
-        return  # Content unchanged — skip
-
+    chunks = _build_schedule_chunks(await _build_schedule_lines(session))
+    existing = await list_system_messages_by_prefix(session, _SCHEDULE_KEY)
     # Close the read-only transaction before the first Telegram call below.
     await session.commit()
 
-    if existing is not None:
-        # Try to edit in place
-        try:
-            await bot.edit_message_text(
-                chat_id=existing.chat_id,
-                message_id=existing.message_id,
-                text=text,
-                parse_mode="HTML",
-                disable_web_page_preview=True,
-            )
-            await upsert_system_message(
-                session,
-                _SCHEDULE_KEY,
-                existing.chat_id,
-                existing.message_id,
-                payload={"checksum": cs},
-            )
-            await session.commit()
-            logger.debug("Расписание обновлено")
-            return
-        except TelegramRetryAfter as e:
-            logger.warning(
-                "Flood control при обновлении расписания (retry after %d с), "
-                "обновится при следующей сверке",
-                e.retry_after,
-            )
-            return
-        except TelegramAPIError as e:
-            err = str(e).lower()
-            if "message is not modified" in err:
-                await upsert_system_message(
-                    session,
-                    _SCHEDULE_KEY,
-                    existing.chat_id,
-                    existing.message_id,
-                    payload={"checksum": cs},
-                )
-                await session.commit()
-                return
-            if (
-                "message to edit not found" not in err
-                and "message_id_invalid" not in err
-            ):
-                logger.warning("Ошибка при обновлении расписания: %s", e)
-                return
-            logger.info(
-                "Сообщение расписания не найдено (message_id=%d), пересоздаём",
-                existing.message_id,
-            )
-        # Fall through to create a new message
-
     group_id = config.moderator_group_id
-    sent = await bot.send_message(
-        group_id,
-        text,
-        parse_mode="HTML",
-        disable_notification=True,
-        disable_web_page_preview=True,
-    )
-    await bot.pin_chat_message(group_id, sent.message_id, disable_notification=True)
-    await upsert_system_message(
-        session,
-        _SCHEDULE_KEY,
-        group_id,
-        sent.message_id,
-        payload={"checksum": cs},
-    )
-    await session.commit()
-    logger.info("Расписание создано (message_id=%d)", sent.message_id)
+    all_rendered = True
+    try:
+        for idx, text in enumerate(chunks):
+            key = _schedule_key(idx)
+            cs = checksum(text)
+            row = next((r for r in existing if r.key == key), None)
+            if is_unchanged(row, cs) and not force_reconcile:
+                continue
+            mid = await render_pinned_message(
+                bot,
+                session,
+                key=key,
+                existing=row,
+                text=text,
+                payload={"checksum": cs},
+                chat_id=group_id,
+                what=f"расписания [{key}]",
+                raise_retry_after=True,
+            )
+            if mid is None:
+                all_rendered = False
+    except TelegramRetryAfter as e:
+        logger.warning(
+            "Flood control при обновлении расписания (retry after %d с), "
+            "обновится при следующей сверке",
+            e.retry_after,
+        )
+        return
+
+    if not all_rendered:
+        # Keep the old surplus parts until the remaining parts are updated:
+        # otherwise posts moving into them vanish from the board meanwhile.
+        return
+
+    for row in existing:
+        if row.key == _SCHEDULE_KEY:
+            extra_idx = 0
+        else:
+            try:
+                extra_idx = int(row.key.removeprefix(_SCHEDULE_KEY + ":"))
+            except ValueError:
+                continue
+        if extra_idx < len(chunks):
+            continue
+        try:
+            await bot.delete_message(row.chat_id, row.message_id)
+        except TelegramAPIError as e:
+            if "message to delete not found" not in str(e).lower():
+                logger.warning("Не удалось удалить лишнюю часть расписания [%s]: %s", row.key, e)
+                continue
+        await delete_system_message(session, row.key)
+        await session.commit()
+        logger.info("Лишняя часть расписания [%s] удалена", row.key)
 
 
 async def render_schedule(

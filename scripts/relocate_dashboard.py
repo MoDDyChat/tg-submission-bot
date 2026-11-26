@@ -36,7 +36,8 @@ from core.logging import create_logger, get_logger
 from core.topic_status_config import build_topic_nav_legend
 from db.queries import get_system_message, upsert_system_message
 from db.session import session_factory, shutdown_db
-from services.dashboard import _build_dashboard_text, _checksum
+from services.dashboard import _build_dashboard_text
+from utils.render import checksum
 
 logger = get_logger(__name__)
 
@@ -89,7 +90,7 @@ async def main() -> None:
 
         async with session_factory() as session:
             await upsert_system_message(
-                session, _DASHBOARD_KEY, group_id, args.to, payload={"checksum": _checksum(text)}
+                session, _DASHBOARD_KEY, group_id, args.to, payload={"checksum": checksum(text)}
             )
             await session.commit()
         logger.info("general:stats теперь указывает на message_id=%d", args.to)

@@ -6,7 +6,8 @@ from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 from keyboards.moderator import author_card_kb
-from services import author_card
+from services import author_card, pinned_message
+from utils.render import checksum
 from tests.helpers import make_bot, make_user
 
 
@@ -183,7 +184,7 @@ async def test_render_author_card_without_record_sends_nothing(monkeypatch) -> N
     monkeypatch.setattr(author_card, "get_user_topic", AsyncMock(return_value=topic))
     monkeypatch.setattr(author_card, "get_system_message", AsyncMock(return_value=None))
     upsert = AsyncMock()
-    monkeypatch.setattr(author_card, "upsert_system_message", upsert)
+    monkeypatch.setattr(pinned_message, "upsert_system_message", upsert)
 
     await author_card.render_author_card(bot, session, user_id=1)
 
@@ -198,7 +199,7 @@ async def test_render_author_card_same_checksum_no_telegram_calls(monkeypatch) -
     user = make_user(user_id=1)
     topic = _make_topic(topic_id=42)
     text = "card text"
-    cs = author_card._checksum(text, author_card_kb(user))
+    cs = checksum(text, author_card_kb(user))
     existing = _make_system_message("user:1:card", -100999, 7, {"checksum": cs})
 
     monkeypatch.setattr(author_card, "get_user_by_id", AsyncMock(return_value=user))
@@ -230,12 +231,12 @@ async def test_render_author_card_message_not_modified_still_writes_checksum(mon
     monkeypatch.setattr(author_card, "get_system_message", AsyncMock(return_value=existing))
     monkeypatch.setattr(author_card, "build_author_card", AsyncMock(return_value=text))
     upsert = AsyncMock()
-    monkeypatch.setattr(author_card, "upsert_system_message", upsert)
+    monkeypatch.setattr(pinned_message, "upsert_system_message", upsert)
 
     await author_card.render_author_card(bot, session, user_id=1)
 
     upsert.assert_awaited_once()
-    cs = author_card._checksum(text, author_card_kb(user))
+    cs = checksum(text, author_card_kb(user))
     assert upsert.call_args.kwargs["payload"] == {"checksum": cs}
 
 
@@ -258,9 +259,9 @@ async def test_render_author_card_drops_record_on_message_not_found(monkeypatch)
     monkeypatch.setattr(author_card, "get_system_message", AsyncMock(return_value=existing))
     monkeypatch.setattr(author_card, "build_author_card", AsyncMock(return_value=text))
     upsert = AsyncMock()
-    monkeypatch.setattr(author_card, "upsert_system_message", upsert)
+    monkeypatch.setattr(pinned_message, "upsert_system_message", upsert)
     delete = AsyncMock()
-    monkeypatch.setattr(author_card, "delete_system_message", delete)
+    monkeypatch.setattr(pinned_message, "delete_system_message", delete)
 
     await author_card.render_author_card(bot, session, user_id=1)
 
@@ -286,7 +287,7 @@ async def test_render_author_card_keeps_opening_flag(monkeypatch) -> None:
     monkeypatch.setattr(author_card, "get_system_message", AsyncMock(return_value=existing))
     monkeypatch.setattr(author_card, "build_author_card", AsyncMock(return_value=text))
     upsert = AsyncMock()
-    monkeypatch.setattr(author_card, "upsert_system_message", upsert)
+    monkeypatch.setattr(pinned_message, "upsert_system_message", upsert)
 
     await author_card.render_author_card(bot, session, user_id=1)
 
@@ -314,6 +315,9 @@ async def test_create_author_card_message_sends_pins_and_registers(monkeypatch) 
     assert bot.send_message.call_args.kwargs["message_thread_id"] == 42
     bot.pin_chat_message.assert_awaited_once()
     assert upsert.call_args.kwargs["payload"]["opening"] is True
+    assert upsert.call_args.kwargs["payload"]["checksum"] == checksum(
+        "card text", author_card_kb(user)
+    )
 
 
 async def test_create_author_card_message_survives_pin_failure(monkeypatch) -> None:

@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import html
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -1026,6 +1027,50 @@ async def _try_reopen_topic(bot: Bot, topic_id: int) -> bool:
         return False
 
 
+async def _mark_rendered_if(
+    session: AsyncSession,
+    sub_id: int,
+    ok: bool,
+    text: str,
+    kb: InlineKeyboardMarkup | None,
+    hash_description: str | None,
+) -> None:
+    """Record the card hash only when the render fully reached its target."""
+    if ok:
+        await mark_card_rendered(
+            session, sub_id, _card_render_hash(text, kb, hash_description)
+        )
+
+
+async def _reopen_and_reedit(
+    bot: Bot,
+    topic_id: int,
+    message_id: int,
+    text: str,
+    kb: InlineKeyboardMarkup | None,
+    *,
+    redo_description: Callable[[], Awaitable[bool]] | None = None,
+) -> bool | None:
+    """Reopen a closed topic and retry the card edit.
+
+    Returns the description-edit outcome on success, ``None`` when the card was
+    not updated (the topic could not be reopened or the repeat edit failed).
+    """
+    if not await _try_reopen_topic(bot, topic_id):
+        return None
+    try:
+        desc_ok = await redo_description() if redo_description else True
+        await bot.edit_message_text(
+            text=text,
+            chat_id=config.moderator_group_id,
+            message_id=message_id,
+            reply_markup=kb,
+        )
+    except Exception:
+        return None
+    return desc_ok
+
+
 _CARD_EDIT_MAX_ATTEMPTS = 3
 _CARD_EDIT_MAX_WAIT = 30
 
@@ -1272,30 +1317,22 @@ async def update_submission_card(
                 "Тема форума закрыта при обновлении карточки поста #%d, пытаемся открыть",
                 submission.id,
             )
-            topic_id = existing_topic.topic_id
-            if await _try_reopen_topic(bot, topic_id):
-                try:
-                    await bot.edit_message_text(
-                        text=text,
-                        chat_id=config.moderator_group_id,
-                        message_id=submission.topic_card_message_id,
-                        reply_markup=kb,
-                    )
-                except Exception:
-                    pass
-                else:
-                    await _persist_layout_switch(
-                        session, submission, new_ids, layout_changed
-                    )
-                    if desc_ok:
-                        await mark_card_rendered(
-                            session,
-                            submission.id,
-                            _card_render_hash(text, kb, hash_description),
-                        )
-                    return True
+            desc_after = await _reopen_and_reedit(
+                bot,
+                existing_topic.topic_id,
+                submission.topic_card_message_id,
+                text,
+                kb,
+            )
             await _persist_layout_switch(session, submission, new_ids, layout_changed)
-            return False
+            if desc_after is None:
+                return False
+            # The hash covers the caption only when the description edit that
+            # this render started with succeeded — not the redo above.
+            await _mark_rendered_if(
+                session, submission.id, desc_ok, text, kb, hash_description
+            )
+            return True
         logger.warning(
             "Не удалось обновить карточку поста #%d в теме",
             submission.id,
@@ -1320,10 +1357,9 @@ async def update_submission_card(
     # The hash covers the caption only for the detached layout, and only when
     # the description message really reached its target: otherwise reconcile
     # must see the card as drifted and repeat both steps.
-    if desc_ok:
-        await mark_card_rendered(
-            session, submission.id, _card_render_hash(text, kb, hash_description)
-        )
+    await _mark_rendered_if(
+        session, submission.id, desc_ok, text, kb, hash_description
+    )
     return True
 
 
@@ -1367,26 +1403,22 @@ async def finalize_submission_card(
                 submission.id,
             )
             existing_topic = await get_user_topic(session, submission.user_id)
-            if existing_topic and await _try_reopen_topic(bot, existing_topic.topic_id):
-                try:
-                    desc_ok = await _update_description()
-                    await bot.edit_message_text(
-                        text=text,
-                        chat_id=config.moderator_group_id,
-                        message_id=submission.topic_card_message_id,
-                        reply_markup=None,
-                    )
-                except Exception:
-                    pass
-                else:
-                    if desc_ok:
-                        await mark_card_rendered(
-                            session,
-                            submission.id,
-                            _card_render_hash(text, None, hash_description),
-                        )
-                    return True
-            return False
+            if existing_topic is None:
+                return False
+            res = await _reopen_and_reedit(
+                bot,
+                existing_topic.topic_id,
+                submission.topic_card_message_id,
+                text,
+                None,
+                redo_description=_update_description,
+            )
+            if res is None:
+                return False
+            await _mark_rendered_if(
+                session, submission.id, res, text, None, hash_description
+            )
+            return True
         logger.warning(
             "Не удалось финализировать карточку поста #%d",
             submission.id,
@@ -1409,10 +1441,9 @@ async def finalize_submission_card(
     # With a detached description the hash also covers the caption, which is
     # only valid once the description edit went through; otherwise leave the old
     # hash for reconcile to repair both messages.
-    if desc_ok:
-        await mark_card_rendered(
-            session, submission.id, _card_render_hash(text, None, hash_description)
-        )
+    await _mark_rendered_if(
+        session, submission.id, desc_ok, text, None, hash_description
+    )
     return True
 
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import core.messages as msg
 from core.exceptions import CannotBanModeratorError
@@ -442,3 +442,24 @@ async def test_user_lookup_no_topic(monkeypatch) -> None:
     await author_card.handle_user_lookup(message, command, session)
 
     message.answer.assert_awaited_once_with(msg.USER_LOOKUP_NO_TOPIC)
+
+
+async def test_user_lookup_links_topic_with_short_chat_id(monkeypatch) -> None:
+    """The topic deep link uses the t.me/c/<short> form (no -100 prefix)."""
+    session = AsyncMock()
+    message = make_message(chat_id=-100999)
+    target = make_user(user_id=9, telegram_id=123)
+    topic = AsyncMock()
+    topic.topic_id = 42
+
+    monkeypatch.setattr(author_card.config, "moderator_group_id", -100999)
+    monkeypatch.setattr(author_card, "get_user_by_telegram_id", AsyncMock(return_value=target))
+    monkeypatch.setattr(author_card, "get_user_topic", AsyncMock(return_value=topic))
+    monkeypatch.setattr(author_card, "build_author_card", AsyncMock(return_value="card"))
+    monkeypatch.setattr(author_card, "request_author_card", MagicMock())
+
+    await author_card.handle_user_lookup(message, AsyncMock(args="123"), session)
+
+    text = message.answer.call_args.args[0]
+    assert "https://t.me/c/999/42" in text
+    assert "-100" not in text

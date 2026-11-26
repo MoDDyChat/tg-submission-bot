@@ -6,7 +6,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from services import dashboard
+from services import dashboard, pinned_message
+from utils.render import checksum
 
 
 # ---------------------------------------------------------------------------
@@ -227,7 +228,7 @@ async def test_two_requests_between_ticks_yield_one_render(monkeypatch) -> None:
 
     existing = _make_system_message("general:stats", -100999, 7, {"checksum": "old"})
     monkeypatch.setattr(dashboard, "get_system_message", AsyncMock(return_value=existing))
-    monkeypatch.setattr(dashboard, "upsert_system_message", AsyncMock())
+    monkeypatch.setattr(pinned_message, "upsert_system_message", AsyncMock())
     monkeypatch.setattr(
         dashboard, "_build_dashboard_text", AsyncMock(return_value="new dashboard text")
     )
@@ -246,7 +247,7 @@ async def test_tick_without_dirty_within_interval_makes_no_calls(monkeypatch) ->
     session_factory = _FakeSessionFactory(session)
 
     monkeypatch.setattr(dashboard, "get_system_message", AsyncMock())
-    monkeypatch.setattr(dashboard, "upsert_system_message", AsyncMock())
+    monkeypatch.setattr(pinned_message, "upsert_system_message", AsyncMock())
 
     loop_time = 100.0
 
@@ -269,12 +270,12 @@ async def test_unchanged_checksum_makes_no_telegram_call(monkeypatch) -> None:
     session = AsyncMock()
 
     text = "same text"
-    cs = dashboard._checksum(text)
+    cs = checksum(text)
     existing = _make_system_message("general:stats", -100999, 7, {"checksum": cs})
 
     monkeypatch.setattr(dashboard, "get_system_message", AsyncMock(return_value=existing))
     monkeypatch.setattr(dashboard, "_build_dashboard_text", AsyncMock(return_value=text))
-    monkeypatch.setattr(dashboard, "upsert_system_message", AsyncMock())
+    monkeypatch.setattr(pinned_message, "upsert_system_message", AsyncMock())
 
     await dashboard._render_dashboard_inner(bot, session)
 
@@ -292,7 +293,7 @@ async def test_message_not_modified_records_checksum(monkeypatch) -> None:
     monkeypatch.setattr(dashboard, "get_system_message", AsyncMock(return_value=existing))
     monkeypatch.setattr(dashboard, "_build_dashboard_text", AsyncMock(return_value="new text"))
     upsert = AsyncMock()
-    monkeypatch.setattr(dashboard, "upsert_system_message", upsert)
+    monkeypatch.setattr(pinned_message, "upsert_system_message", upsert)
 
     api_error = TelegramAPIError(method=MagicMock(), message="message is not modified")
     bot.edit_message_text.side_effect = api_error
@@ -300,7 +301,69 @@ async def test_message_not_modified_records_checksum(monkeypatch) -> None:
     await dashboard._render_dashboard_inner(bot, session)
 
     upsert.assert_awaited_once()
-    assert upsert.call_args.kwargs["payload"]["checksum"] == dashboard._checksum("new text")
+    assert upsert.call_args.kwargs["payload"]["checksum"] == checksum("new text")
+
+
+async def test_pin_failure_still_records_message_id(monkeypatch) -> None:
+    """A group without pin rights still gets the dashboard — the record is what matters."""
+    from aiogram.exceptions import TelegramBadRequest
+
+    from tests.helpers import make_bot
+
+    bot = make_bot()
+    bot.pin_chat_message.side_effect = TelegramBadRequest(
+        method=MagicMock(), message="not enough rights to pin a message"
+    )
+    session = AsyncMock()
+
+    monkeypatch.setattr(dashboard, "get_system_message", AsyncMock(return_value=None))
+    monkeypatch.setattr(dashboard, "_build_dashboard_text", AsyncMock(return_value="dash text"))
+    upsert = AsyncMock()
+    monkeypatch.setattr(pinned_message, "upsert_system_message", upsert)
+
+    await dashboard._render_dashboard_inner(bot, session)
+
+    sent = bot.send_message.return_value
+    upsert.assert_awaited_once()
+    assert upsert.call_args.args[0] is session
+    assert upsert.call_args.args[1] == "general:stats"
+    assert upsert.call_args.args[3] == sent.message_id
+    assert upsert.call_args.kwargs["payload"] == {"checksum": checksum("dash text")}
+
+
+async def test_second_render_edits_recorded_message_instead_of_resending(monkeypatch) -> None:
+    """The id written on creation is reused: the next pass edits, never sends a duplicate."""
+    from tests.helpers import make_bot
+
+    bot = make_bot()
+    session = AsyncMock()
+    recorded: dict = {}
+
+    async def _upsert(session_, key, chat_id, message_id, payload=None):
+        recorded.update(key=key, chat_id=chat_id, message_id=message_id, payload=payload)
+
+    monkeypatch.setattr(pinned_message, "upsert_system_message", _upsert)
+    monkeypatch.setattr(dashboard, "get_system_message", AsyncMock(return_value=None))
+    monkeypatch.setattr(dashboard, "_build_dashboard_text", AsyncMock(return_value="v1"))
+
+    await dashboard._render_dashboard_inner(bot, session)
+
+    bot.send_message.assert_awaited_once()
+    bot.edit_message_text.assert_not_awaited()
+    assert recorded["key"] == "general:stats"
+
+    existing = _make_system_message(
+        recorded["key"], recorded["chat_id"], recorded["message_id"], recorded["payload"]
+    )
+    monkeypatch.setattr(dashboard, "get_system_message", AsyncMock(return_value=existing))
+    monkeypatch.setattr(dashboard, "_build_dashboard_text", AsyncMock(return_value="v2"))
+    bot.send_message.reset_mock()
+
+    await dashboard._render_dashboard_inner(bot, session)
+
+    bot.send_message.assert_not_awaited()
+    bot.edit_message_text.assert_awaited_once()
+    assert bot.edit_message_text.call_args.kwargs["message_id"] == recorded["message_id"]
 
 
 async def test_force_self_heal_redraws_locks_block_without_request(monkeypatch) -> None:
@@ -311,7 +374,7 @@ async def test_force_self_heal_redraws_locks_block_without_request(monkeypatch) 
 
     existing = _make_system_message("general:stats", -100999, 7, {"checksum": "old"})
     monkeypatch.setattr(dashboard, "get_system_message", AsyncMock(return_value=existing))
-    monkeypatch.setattr(dashboard, "upsert_system_message", AsyncMock())
+    monkeypatch.setattr(pinned_message, "upsert_system_message", AsyncMock())
     monkeypatch.setattr(
         dashboard, "_build_dashboard_text", AsyncMock(return_value="text with new lock")
     )
@@ -356,7 +419,7 @@ async def test_render_includes_legend_from_status_config(monkeypatch) -> None:
 
     existing = _make_system_message("general:stats", -100999, 7, {"checksum": "old"})
     monkeypatch.setattr(dashboard, "get_system_message", AsyncMock(return_value=existing))
-    monkeypatch.setattr(dashboard, "upsert_system_message", AsyncMock())
+    monkeypatch.setattr(pinned_message, "upsert_system_message", AsyncMock())
     monkeypatch.setattr(dashboard, "build_topic_nav_legend", lambda username: f"ЛЕГЕНДА {username}")
     monkeypatch.setattr(dashboard, "_build_dashboard_text", AsyncMock(return_value="stats+legend"))
 
