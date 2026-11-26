@@ -5,7 +5,7 @@ from datetime import datetime
 
 import core.messages as msg
 from db.models import User
-from utils.tags import format_tags_line
+from utils.tags import MAX_TEXT_CAPTION, format_tags_line, strip_html_for_length
 
 # Author names come straight from Telegram profiles: they can be arbitrarily
 # long, whitespace-only or padded with invisible filler characters. Board lines
@@ -217,22 +217,59 @@ def format_publication_summary(
     caption: str | None,
     publish_at: datetime,
     tags: list[str] | None = None,
+    *,
+    detached_note: str | None = None,
 ) -> str:
     """Format a scheduled publication summary.
 
     ``publish_at`` must already be in the desired local timezone; no timezone
-    conversion is performed here.
+    conversion is performed here. With ``detached_note`` the caption is not
+    included at all: the note marks that the full text goes in a separate
+    message (the summary with the caption would exceed the message limit).
     """
     time_str = publish_at.strftime("%d.%m.%Y %H:%M")
 
     lines = [f"<b>Запланировано на:</b> {time_str}"]
     if tags:
         lines.append(f"\n<b>Теги:</b> {format_tags_line(tags)}")
-    if caption:
+    if detached_note is not None:
+        lines.append(f"\n{detached_note}")
+    elif caption:
         lines.append(f"\n<b>Описание:</b>\n{caption}")
     else:
         lines.append("\n<i>Без описания</i>")
     return "\n".join(lines)
+
+
+def build_publication_confirm(
+    template: str,
+    *,
+    sub_id: int,
+    caption: str | None,
+    publish_at: datetime,
+    tags: list[str] | None,
+) -> tuple[str, str | None]:
+    """Build a publication confirmation screen, splitting an oversized caption off.
+
+    A caption at the text limit does not fit together with the confirmation
+    header and summary. Then the screen goes out as two messages: the header
+    with a short note in place of the description, and the caption as is —
+    the second element of the returned pair.
+    """
+    text = template.format(
+        sub_id=sub_id,
+        summary=format_publication_summary(caption, publish_at, tags=tags),
+    )
+    if len(strip_html_for_length(text)) <= MAX_TEXT_CAPTION:
+        return text, None
+    header = template.format(
+        sub_id=sub_id,
+        summary=format_publication_summary(
+            caption, publish_at, tags=tags,
+            detached_note=msg.CONFIRM_DESCRIPTION_DETACHED,
+        ),
+    )
+    return header, caption
 
 
 def format_media_manager_text(sub_id: int, media: list) -> str:

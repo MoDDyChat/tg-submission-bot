@@ -34,6 +34,7 @@ from db.queries import (
     get_tag_preset_section_by_label,
     get_unpublished_publications,
     get_users_by_username,
+    save_topic_card_ids_if_unchanged,
     list_active_submissions_without_card,
     list_tag_preset_sections,
     list_tag_presets,
@@ -287,6 +288,37 @@ async def test_clear_topic_card_ids_if_unchanged_is_compare_and_swap(db_session)
     assert submission.topic_card_message_id is None
     assert submission.topic_media_message_ids is None
     assert submission.card_rendered_hash is None
+
+
+@pytest.mark.asyncio
+async def test_save_topic_card_ids_if_unchanged_checks_card_and_block(db_session) -> None:
+    user, _ = await get_or_create_user(db_session, 786, "author2", "Author2")
+    submission = await create_submission(db_session, user.id, "С описанием")
+    await db_session.flush()
+    submission.topic_card_message_id = 600
+    submission.topic_media_message_ids = [598]
+    await db_session.commit()
+
+    # A replacement card or a different block → no write.
+    assert not await save_topic_card_ids_if_unchanged(db_session, submission.id, [601], 599, [598])
+    assert not await save_topic_card_ids_if_unchanged(db_session, submission.id, [601], 600, [597])
+    await db_session.commit()
+    await db_session.refresh(submission)
+    assert submission.topic_media_message_ids == [598]
+
+    assert await save_topic_card_ids_if_unchanged(db_session, submission.id, [601], 600, [598])
+    await db_session.commit()
+    await db_session.refresh(submission)
+    assert submission.topic_card_message_id == 600
+    assert submission.topic_media_message_ids == [601]
+
+    # A never-delivered description: the stored block is NULL (or JSON null).
+    submission.topic_media_message_ids = None
+    await db_session.commit()
+    assert await save_topic_card_ids_if_unchanged(db_session, submission.id, [602], 600, [])
+    await db_session.commit()
+    await db_session.refresh(submission)
+    assert submission.topic_media_message_ids == [602]
 
 
 @pytest.mark.asyncio

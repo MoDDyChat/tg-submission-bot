@@ -160,6 +160,38 @@ async def save_topic_card_ids(
     await session.flush()
 
 
+async def save_topic_card_ids_if_unchanged(
+    session: AsyncSession,
+    sub_id: int,
+    media_ids: list[int],
+    card_id: int,
+    expected_media_ids: list[int] | None,
+) -> bool:
+    """Like ``save_topic_card_ids``, but only over the block the caller planned against.
+
+    Reconcile re-sends a lost description after a Telegram round-trip; meanwhile
+    a moderator's media replacement may have committed a new card and media
+    block. Writing unconditionally would point the row back at the old card.
+    The row is locked and compared in Python: the JSON column has no equality
+    operator in Postgres. Returns ``True`` if the write applied.
+    """
+    row = (
+        await session.execute(
+            select(Submission.topic_card_message_id, Submission.topic_media_message_ids)
+            .where(Submission.id == sub_id)
+            .with_for_update()
+        )
+    ).one_or_none()
+    if (
+        row is None
+        or row.topic_card_message_id != card_id
+        or list(row.topic_media_message_ids or []) != list(expected_media_ids or [])
+    ):
+        return False
+    await save_topic_card_ids(session, sub_id, media_ids, card_id)
+    return True
+
+
 async def clear_topic_card_ids(session: AsyncSession, sub_id: int) -> None:
     stmt = (
         update(Submission)

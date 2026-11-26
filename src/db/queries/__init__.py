@@ -72,6 +72,7 @@ from db.queries.topics import (
     mark_topic_title_externally_drifted,
     mark_topic_title_sync_applied,
     save_topic_card_ids,
+    save_topic_card_ids_if_unchanged,
     update_user_topic_status,
     upsert_user_topic,
 )

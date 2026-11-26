@@ -55,7 +55,7 @@ There are two supported paths, both in the roster UI (`handlers/moderator/modera
 `remove_moderator()` in `services/roles.py` clears both `is_moderator` and `is_admin`, burns the target's unused invites, and force-releases all their edit locks (see `docs/edit-locks.md`). The affected submission cards are repainted afterwards. Admin rights can be revoked separately (`revoke_admin()`) — the target stays a moderator. Guardrails:
 
 - Nobody can change their own role (`CannotChangeOwnRoleError`)
-- The last remaining admin cannot be revoked (`CannotRemoveLastAdminError`)
+- The last remaining admin cannot be demoted or stripped of admin (`CannotRemoveLastAdminError`). `remove_moderator()` clears `is_admin` as well, so its guard is the same as `revoke_admin()`'s: take the admin-mutation advisory lock, re-read the target row under a row lock, and only then require `count_admins() > 1`. Two admins demoting each other in parallel therefore cannot empty the roster — one wins, the loser sees a single remaining admin and gets the error. The lock order is always advisory → row lock; taking them in the opposite order deadlocks. The roster handler (`handlers/moderator/moderators.py`) shows the error to the admin
 - Banned users cannot be granted roles (`RoleTargetBannedError`)
 - Config-protected users cannot be demoted (see above)
 

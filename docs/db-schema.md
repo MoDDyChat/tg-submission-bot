@@ -32,8 +32,8 @@
 | tags | JSON NOT NULL DEFAULT '[]' | Array of tags without `#` (e.g. `["MineShieldArt", "Nerkin"]`) |
 | status | VARCHAR(32) NOT NULL DEFAULT 'pending' | pending → scheduled → published / cancelled / rejected |
 | topic_card_message_id | BIGINT | message_id of the text card in the forum topic (nullable) |
-| topic_media_message_ids | JSON | List of media message_ids in the forum topic (nullable) |
-| card_rendered_hash | VARCHAR(64) | sha256 of the card payload confirmed by Telegram; written only after a successful send/edit. NULL = never confirmed → reconcile treats it as drift |
+| topic_media_message_ids | JSON | List of media message_ids in the forum topic (nullable). For a long text-only post it holds the id of the description sent as its own message — non-empty with no media means the card is in the detached layout |
+| card_rendered_hash | VARCHAR(64) | sha256 of the card payload confirmed by Telegram; written only after a successful send/edit. For a detached description the payload also covers the caption. NULL = never confirmed → reconcile treats it as drift |
 | created_at | TIMESTAMPTZ NOT NULL DEFAULT NOW() | |
 | updated_at | TIMESTAMPTZ NOT NULL DEFAULT NOW() | |
 

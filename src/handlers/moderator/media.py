@@ -1,5 +1,7 @@
 """Moderator: media editing handlers (add/delete media)."""
 
+import asyncio
+
 from aiogram import F, Router
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
@@ -175,27 +177,39 @@ async def handle_adding_single_media(
         await state.clear()
         await message.answer(msg.MODERATOR_LOCK_LOST)
         return
-    sub = await get_submission_with_user(session, sub_id)
-    if sub is None or sub.status in TERMINAL_STATUSES:
-        await message.answer(msg.POST_NOT_FOUND_OR_CANCELLED)
-        return
-    info = extract_media_info(message)
-    if info is None:
-        await message.answer(msg.MEDIA_UNSUPPORTED)
-        return
-    result, count = await media_append.append_media_to_submission(session, sub, [info])
-    if result == AppendResult.OK:
-        await session.commit()
-        resp = await message.answer(msg.MEDIA_ADDED.format(count=count))
-        ids = data.get("media_added_message_ids") or []
-        ids.append(resp.message_id)
-        await state.update_data(media_added_message_ids=ids)
-    elif result == AppendResult.INVALID_COMPOSITION:
-        await message.answer(msg.MEDIA_COMPOSITION_INVALID)
-    elif result == AppendResult.CAPTION_TOO_LONG:
-        await message.answer(msg.MEDIA_CAPTION_TOO_LONG_FOR_MEDIA)
-    elif result == AppendResult.UNSUPPORTED:
-        await message.answer(msg.MEDIA_UNSUPPORTED)
+    # Та же блокировка, что у финализации альбома: иначе оба пути читают
+    # одни и те же вложения и вместе превышают лимит.
+    sub_lock = media_append._sub_write_locks.setdefault(sub_id, asyncio.Lock())
+    async with sub_lock:
+        sub = await get_submission_with_user(session, sub_id)
+        if sub is None or sub.status in TERMINAL_STATUSES:
+            await message.answer(msg.POST_NOT_FOUND_OR_CANCELLED)
+            return
+        info = extract_media_info(message)
+        if info is None:
+            await message.answer(msg.MEDIA_UNSUPPORTED)
+            return
+        result, count = await media_append.append_media_to_submission(session, sub, [info])
+        if result == AppendResult.OK:
+            await session.commit()
+            resp = await message.answer(msg.MEDIA_ADDED.format(count=count))
+            ids = data.get("media_added_message_ids") or []
+            ids.append(resp.message_id)
+            await state.update_data(media_added_message_ids=ids)
+        elif result == AppendResult.INVALID_COMPOSITION:
+            await message.answer(msg.MEDIA_COMPOSITION_INVALID)
+        elif result == AppendResult.TOO_MANY_ITEMS:
+            await message.answer(
+                msg.MEDIA_TOO_MANY_ITEMS.format(
+                    limit=media_append.MAX_MEDIA_GROUP_ITEMS,
+                    current=len(sub.media),
+                    adding=1,
+                )
+            )
+        elif result == AppendResult.CAPTION_TOO_LONG:
+            await message.answer(msg.MEDIA_CAPTION_TOO_LONG_FOR_MEDIA)
+        elif result == AppendResult.UNSUPPORTED:
+            await message.answer(msg.MEDIA_UNSUPPORTED)
 
 
 @router.message(ModeratorReview.adding_media, NotCommand())

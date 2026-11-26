@@ -20,10 +20,14 @@ logger = get_logger(__name__)
 
 TERMINAL_STATUSES = {"cancelled", "published", "rejected"}
 
+# лимит sendMediaGroup
+MAX_MEDIA_GROUP_ITEMS = 10
+
 
 class AppendResult(str, Enum):
     OK = "ok"
     INVALID_COMPOSITION = "invalid_composition"
+    TOO_MANY_ITEMS = "too_many_items"
     CAPTION_TOO_LONG = "caption_too_long"
     UNSUPPORTED = "unsupported"
 
@@ -40,6 +44,8 @@ async def append_media_to_submission(
     combined = existing_types + [t for _, _, t in new_items]
     if not validate_media_group_composition(combined):
         return AppendResult.INVALID_COMPOSITION, 0
+    if len(submission.media) + len(new_items) > MAX_MEDIA_GROUP_ITEMS:
+        return AppendResult.TOO_MANY_ITEMS, 0
     if (
         not submission.media
         and submission.caption
@@ -179,6 +185,14 @@ async def _finalize_append(group_id: str, sf: async_sessionmaker[AsyncSession], 
                     await first_msg.answer(msg.MEDIA_ADDED.format(count=count))
                 elif result == AppendResult.INVALID_COMPOSITION:
                     await first_msg.answer(msg.MEDIA_COMPOSITION_INVALID)
+                elif result == AppendResult.TOO_MANY_ITEMS:
+                    await first_msg.answer(
+                        msg.MEDIA_TOO_MANY_ITEMS.format(
+                            limit=MAX_MEDIA_GROUP_ITEMS,
+                            current=len(sub.media),
+                            adding=len(new_items),
+                        )
+                    )
                 elif result == AppendResult.CAPTION_TOO_LONG:
                     await first_msg.answer(msg.MEDIA_CAPTION_TOO_LONG_FOR_MEDIA)
                 elif result == AppendResult.UNSUPPORTED:

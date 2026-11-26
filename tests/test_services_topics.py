@@ -1280,7 +1280,7 @@ def _reconcile_env(candidates, *, mark=None, clear=None):
             "mark_card_rendered_if_unchanged",
             mark or AsyncMock(return_value=True),
         ),
-        patch.object(topics, "clear_topic_card_ids", clear or AsyncMock()),
+        patch.object(topics, "clear_topic_card_ids_if_unchanged", clear or AsyncMock()),
     )
 
 
@@ -1375,7 +1375,7 @@ async def test_reconcile_clears_ids_when_card_is_gone() -> None:
         repaired = await topics.reconcile_submission_cards(bot, FakeSessionFactory(AsyncMock()))
 
     assert repaired == 0
-    clear.assert_awaited_once_with(ANY, 61)
+    clear.assert_awaited_once_with(ANY, 61, 761)
 
 
 async def test_reconcile_terminal_card_matches_finalize_hash() -> None:

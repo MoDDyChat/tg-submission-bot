@@ -132,6 +132,14 @@ async def remove_moderator(
     _ensure_not_self(actor, target)
     if is_moderator_protected(target):
         raise ConfigProtectedRoleError()
+    # Advisory lock first, then the row lock: revoke_admin takes them in this
+    # order too (advisory, then UPDATE of the row) — the reverse order deadlocks.
+    # The lock is taken unconditionally: the target's admin flag is only known
+    # after the row is re-read under it.
+    await _serialize_admin_mutation(session)
+    await _lock_target_row(session, target)
+    if target.is_admin and await count_admins(session) <= 1:
+        raise CannotRemoveLastAdminError()
     await set_roles(
         session,
         target.id,

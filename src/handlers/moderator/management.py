@@ -957,6 +957,7 @@ async def handle_add_section_label_input(
         return
 
     section = await create_tag_preset_section(session, label)
+    await session.commit()
     logger.info("Добавлен раздел пресетов %s (%s)", section.key, section.label)
     await admin_notifications.notify_admins(
         message.bot, session,
@@ -1057,6 +1058,7 @@ async def handle_edit_section_label_input(
         return
 
     await update_tag_preset_section(session, section.key, label=label)
+    await session.commit()
     logger.info("Переименован раздел пресетов %s -> %s", section.key, label)
     await admin_notifications.notify_admins(
         message.bot, session,
@@ -1124,6 +1126,7 @@ async def handle_delete_section_confirm(
 
     section_label = section.label
     await delete_tag_preset_section(session, section.key)
+    await session.commit()
     logger.info("Удалён раздел пресетов %s (%s)", section.key, section_label)
     await admin_notifications.notify_admins(
         callback.bot, session,
@@ -1250,6 +1253,7 @@ async def handle_add_preset_label_input(
         return
 
     preset = await create_tag_preset(session, preset_type, label, tag)
+    await session.commit()
     logger.info("Добавлен пресет %s #%d (%s / %s)", preset_type, preset.id, label, tag)
     await admin_notifications.notify_admins(
         message.bot, session,
@@ -1387,6 +1391,7 @@ async def handle_edit_label_input(
         return
 
     await update_tag_preset(session, preset.id, label=label)
+    await session.commit()
     logger.info("Обновлён label пресета %s #%d → %s", preset.preset_type, preset.id, label)
     await admin_notifications.notify_admins(
         message.bot, session,
@@ -1536,6 +1541,7 @@ async def handle_edit_tag_input(
         return
 
     await update_tag_preset(session, preset.id, tag=tag)
+    await session.commit()
     logger.info("Обновлён tag пресета %s #%d → %s", preset.preset_type, preset.id, tag)
     await admin_notifications.notify_admins(
         message.bot, session,
@@ -1613,6 +1619,7 @@ async def handle_delete_confirm(
     section_label = section.label if section else preset.preset_type
 
     await delete_tag_preset(session, preset.id)
+    await session.commit()
     logger.info("Удалён пресет %s #%d (%s)", preset.preset_type, preset.id, preset.tag)
     await admin_notifications.notify_admins(
         callback.bot, session,

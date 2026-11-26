@@ -28,6 +28,7 @@ from aiogram.types import (
     InputMediaPhoto,
     InputMediaVideo,
 )
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -36,6 +37,7 @@ from core.config import config
 from core.logging import get_logger
 from core.messages import (
     LEGEND_MOVED_NOTICE,
+    TOPIC_CARD_DESCRIPTION_DETACHED,
     TOPIC_CARD_OUTDATED,
     TOPIC_CARD_SUGGESTED_TAGS,
     TOPIC_WELCOME_TEXT,
@@ -45,6 +47,7 @@ from db.models import EditLock, Submission, User, UserTopic
 from db.session import session_factory as _session_factory
 from db.queries import (
     clear_topic_card_ids,
+    clear_topic_card_ids_if_unchanged,
     delete_system_message,
     enqueue_topic_title_sync,
     ensure_topic_title_sync_pending,
@@ -58,11 +61,12 @@ from db.queries import (
     mark_card_rendered_if_unchanged,
     mark_topic_title_sync_applied,
     save_topic_card_ids,
+    save_topic_card_ids_if_unchanged,
 )
 from keyboards.moderator import topic_submission_card_kb
 from services.author_card import create_author_card_message
 from services.tag_parsing import deserialize_suggested
-from utils.tags import format_tags_line
+from utils.tags import MAX_TEXT_CAPTION, format_tags_line, strip_html_for_length
 
 logger = get_logger(__name__)
 
@@ -544,6 +548,11 @@ async def reconcile_topic_titles(
 
 _CARD_TERMINAL_STATUSES = frozenset({"published", "rejected", "cancelled"})
 
+# Headroom for the header lines that change with state ("Редактирует",
+# "Публикация", a different status label): the detach decision must not flip
+# when a lock is taken or the post is scheduled.
+_CARD_LAYOUT_RESERVE = 256
+
 
 async def _resolve_card_lock_owner(
     session: AsyncSession, submission: Submission
@@ -573,30 +582,116 @@ async def _resolve_card_lock_owner(
     return await get_user_by_id(session, owner_id)
 
 
-def _card_render_hash(text: str, kb: InlineKeyboardMarkup | None) -> str:
-    """Digest the exact card payload sent to Telegram (text + keyboard)."""
+def _card_render_hash(
+    text: str,
+    kb: InlineKeyboardMarkup | None,
+    description: str | None = None,
+) -> str:
+    """Digest the exact card payload sent to Telegram (text + keyboard).
+
+    ``description`` is only passed for a card whose caption lives in a separate
+    message: the stub inside the card never changes when the caption does, so
+    without it an edited caption would not register as drift. ``None`` keeps the
+    old digest shape, so hashes stored before the split stay valid.
+    """
     buttons = [
         [(btn.text or "", btn.url or "", btn.callback_data or "") for btn in row]
         for row in (kb.inline_keyboard if kb else [])
     ]
-    payload = json.dumps([text, buttons], ensure_ascii=False, sort_keys=True)
+    payload = json.dumps(
+        [text, buttons] if description is None else [text, buttons, description],
+        ensure_ascii=False,
+        sort_keys=True,
+    )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _media_loaded(submission: Submission) -> bool:
+    """Is ``submission.media`` safe to read without a lazy-load round-trip?"""
+    try:
+        state = sa_inspect(submission)
+    except Exception:
+        return False
+    return "media" not in state.unloaded
+
+
+async def _ensure_media_loaded(session: AsyncSession, submission: Submission) -> None:
+    """Load a lazily-mapped ``media`` collection before a layout decision.
+
+    Reconcile and the deferred repaint read submissions without ``selectinload``
+    (``list_cards_for_reconcile`` / ``get_submission``); touching ``.media`` there
+    would raise ``MissingGreenlet`` and, in reconcile, abort the whole pass.
+    """
+    if submission.id is None or _media_loaded(submission):
+        return
+    try:
+        await session.refresh(submission, ["media"])
+    except Exception:
+        logger.warning(
+            "Не удалось загрузить медиа поста #%s для раскладки карточки",
+            submission.id, exc_info=True,
+        )
+
+
+def _submission_has_media(submission: Submission) -> bool:
+    """Whether the submission carries media; never lazy-loads it."""
+    try:
+        state = sa_inspect(submission)
+    except Exception:
+        # Plain test doubles predate the split: keep them on the inline layout.
+        return True
+    if "media" not in state.unloaded:
+        return bool(submission.media)
+    # Relationship unloaded and the load failed: a detached description is the
+    # only thing that ever lives in topic_media_message_ids without media.
+    return not bool(getattr(submission, "topic_media_message_ids", None))
+
+
+def _description_detached(submission: Submission) -> bool:
+    """Current saved layout: a text-only post whose caption is a separate message."""
+    return not _submission_has_media(submission) and bool(
+        submission.topic_media_message_ids
+    )
+
+
+def _should_detach_description(submission: Submission) -> bool:
+    """Would the caption blow the text limit if kept inside the card?
+
+    Only text-only posts can outgrow a card: media captions are capped at
+    ``MAX_MEDIA_CAPTION`` and never reach the card in full.
+    """
+    if _submission_has_media(submission) or not submission.caption:
+        return False
+    inline = _format_topic_card_text(submission, detached=False)
+    return (
+        len(strip_html_for_length(inline)) > MAX_TEXT_CAPTION - _CARD_LAYOUT_RESERVE
+    )
+
+
 async def _render_submission_card(
-    bot: Bot, session: AsyncSession, submission: Submission
+    bot: Bot,
+    session: AsyncSession,
+    submission: Submission,
+    *,
+    detached: bool | None = None,
 ) -> tuple[str, InlineKeyboardMarkup]:
     """Build the current target text + keyboard for a submission card.
 
     Single rendering path for posting, updating, probing and reconciling, so a
     card's stored hash is always comparable with what a later pass computes.
+    ``detached=None`` follows the saved layout; callers that are about to change
+    it pass the target layout explicitly.
     """
+    await _ensure_media_loaded(session, submission)
     pub = await get_publication_by_submission(session, submission.id)
     publish_at = pub.publish_at if pub else None
     lock_owner = await _resolve_card_lock_owner(session, submission)
 
     text = _format_topic_card_text(
-        submission, lock_owner=lock_owner, publish_at=publish_at
+        submission,
+        lock_owner=lock_owner,
+        publish_at=publish_at,
+        detached=detached,
     )
     kb = topic_submission_card_kb(
         submission.id,
@@ -631,9 +726,16 @@ def _format_topic_card_text(
     *,
     lock_owner: User | None = None,
     publish_at: datetime | None = None,
+    detached: bool | None = None,
 ) -> str:
-    """Format the text card for a submission inside a forum topic."""
+    """Format the text card for a submission inside a forum topic.
+
+    ``detached`` selects the layout; ``None`` follows the one saved on the
+    submission, so a repaint reproduces what is actually in the topic.
+    """
     sub = submission
+    if detached is None:
+        detached = _description_detached(sub)
     style = _get_status_style(sub.status)
     emoji = style.emoji
     label = style.label.capitalize()
@@ -661,7 +763,10 @@ def _format_topic_card_text(
         )
 
     if sub.caption:
-        lines.append(f"\n<b>Описание:</b>\n{sub.caption}")
+        if detached:
+            lines.append("\n" + TOPIC_CARD_DESCRIPTION_DETACHED)
+        else:
+            lines.append(f"\n<b>Описание:</b>\n{sub.caption}")
 
     return "\n".join(lines)
 
@@ -769,7 +874,11 @@ async def post_submission_card(
     # Render before the first media send: rendering reads the DB and calls
     # bot.me(), and a failure there after media had already landed would leave
     # untracked messages in the topic outside any compensation path.
-    text, kb = await _render_submission_card(bot, session, submission)
+    await _ensure_media_loaded(session, submission)
+    detach_description = _should_detach_description(submission)
+    text, kb = await _render_submission_card(
+        bot, session, submission, detached=detach_description
+    )
 
     media_list = submission.media or []
     if media_list:
@@ -802,6 +911,27 @@ async def post_submission_card(
                 submission.id, topic_id,
             )
             raise
+
+    if detach_description:
+        # The caption never fits the card: send it as its own message first and
+        # record its ID in topic_media_message_ids (a text post has no media of
+        # its own). Every compensation below deletes media_ids, so this message
+        # is covered too.
+        try:
+            desc_msg = await bot.send_message(
+                chat_id=group_id,
+                message_thread_id=topic_id,
+                text=submission.caption,
+                disable_notification=True,
+            )
+        except Exception:
+            logger.exception(
+                "Не удалось отправить описание поста #%d в тему %d",
+                submission.id, topic_id,
+            )
+            await delete_delivered_card_messages(bot, media_ids, submission.id)
+            raise
+        media_ids.append(desc_msg.message_id)
 
     try:
         card_msg = await bot.send_message(
@@ -849,7 +979,13 @@ async def post_submission_card(
 
     try:
         await save_topic_card_ids(session, submission.id, media_ids, card_msg.message_id)
-        await mark_card_rendered(session, submission.id, _card_render_hash(text, kb))
+        await mark_card_rendered(
+            session,
+            submission.id,
+            _card_render_hash(
+                text, kb, submission.caption if detach_description else None
+            ),
+        )
     except Exception:
         # The block is live in Telegram but the DB will not remember it (the
         # caller's transaction rolls back), so drop it — otherwise recovery
@@ -1000,6 +1136,67 @@ async def probe_submission_card(
     # TelegramRetryAfter propagates naturally
 
 
+async def _edit_description_message(
+    bot: Bot,
+    message_id: int,
+    text: str,
+    *,
+    sub_id: int,
+) -> bool:
+    """Edit a detached description message. ``False`` means "not updated".
+
+    ``message is not modified`` counts as success. A missing message also
+    returns ``False``: reconcile knows how to re-send it, the card-update path
+    leaves that to reconcile, and finalize simply skips the hash. Other errors
+    are logged and swallowed — a description failure must never break the card
+    update. ``_apply_description_repair`` is the strict variant used by
+    reconcile, where unexpected errors propagate.
+    """
+    try:
+        await bot.edit_message_text(
+            text=text,
+            chat_id=config.moderator_group_id,
+            message_id=message_id,
+        )
+        return True
+    except TelegramBadRequest as exc:
+        if "message is not modified" in str(exc).lower():
+            return True
+        logger.warning(
+            "Не удалось обновить описание поста #%d (сообщение %d)",
+            sub_id, message_id, exc_info=True,
+        )
+        return False
+    except Exception:
+        logger.warning(
+            "Не удалось обновить описание поста #%d (сообщение %d)",
+            sub_id, message_id, exc_info=True,
+        )
+        return False
+
+
+async def _persist_layout_switch(
+    session: AsyncSession,
+    submission: Submission,
+    new_ids: list[int],
+    changed: bool,
+) -> None:
+    """Record a caption-layout switch after every Telegram call is done."""
+    if not changed:
+        return
+    try:
+        await save_topic_card_ids(
+            session, submission.id, new_ids, submission.topic_card_message_id
+        )
+    except Exception:
+        logger.warning(
+            "Не удалось сохранить раскладку карточки поста #%d",
+            submission.id, exc_info=True,
+        )
+        return
+    submission.topic_media_message_ids = new_ids
+
+
 async def update_submission_card(
     bot: Bot,
     session: AsyncSession,
@@ -1009,6 +1206,13 @@ async def update_submission_card(
 
     The lock indicator is derived from ``edit_locks``, not from the caller, so
     every repaint agrees with the actual lock state.
+
+    A caption edit can cross the card length limit in either direction, which
+    switches the layout: the caption moves to (or back from) its own message.
+    All Telegram calls happen first; new IDs are written only afterwards,
+    because the caller's transaction is already committed and a write before
+    the network calls would hold the submission row lock across them
+    (docs/architecture.md).
     """
     if submission.topic_card_message_id is None:
         return True
@@ -1017,7 +1221,69 @@ async def update_submission_card(
     if existing_topic is None:
         return True
 
-    text, kb = await _render_submission_card(bot, session, submission)
+    await _ensure_media_loaded(session, submission)
+
+    want = _should_detach_description(submission)
+    have = _description_detached(submission)
+    old_ids = list(submission.topic_media_message_ids or [])
+    new_ids = old_ids
+    layout_changed = False
+    desc_ok = True
+    # Rendered up front for the split: once the description message is sent,
+    # a failing DB read or bot.me() would leave it in the topic with no ID.
+    prerendered: dict[bool, tuple[str, InlineKeyboardMarkup]] | None = None
+
+    if want and not have:
+        prerendered = {
+            True: await _render_submission_card(bot, session, submission, detached=True),
+            False: await _render_submission_card(bot, session, submission, detached=False),
+        }
+        try:
+            desc_msg = await bot.send_message(
+                chat_id=config.moderator_group_id,
+                message_thread_id=existing_topic.topic_id,
+                text=submission.caption,
+                disable_notification=True,
+            )
+            new_ids = [desc_msg.message_id]
+            layout_changed = True
+        except Exception:
+            logger.warning(
+                "Не удалось отправить описание поста #%d отдельным сообщением",
+                submission.id, exc_info=True,
+            )
+            desc_ok = False
+    elif have and not want:
+        # The caption fits the card again: drop the now redundant message.
+        # Best-effort — a leftover message is not worth failing the card update.
+        for msg_id in old_ids:
+            try:
+                await bot.delete_message(config.moderator_group_id, msg_id)
+            except Exception:
+                logger.warning(
+                    "Не удалось удалить отдельное описание поста #%d (сообщение %d)",
+                    submission.id, msg_id, exc_info=True,
+                )
+        new_ids = []
+        layout_changed = True
+    elif want and have:
+        if old_ids:
+            desc_ok = await _edit_description_message(
+                bot, old_ids[0], submission.caption, sub_id=submission.id
+            )
+
+    # Target layout: a failed description send keeps the previous inline one;
+    # an in-place description failure keeps the detached layout it already has.
+    detached = desc_ok if (want and not have) else (want and have)
+
+    if prerendered is not None:
+        text, kb = prerendered[detached]
+    else:
+        text, kb = await _render_submission_card(
+            bot, session, submission, detached=detached
+        )
+    hash_description = submission.caption if detached else None
+
     try:
         await _edit_card_with_retry(
             bot, submission.topic_card_message_id, text, kb, sub_id=submission.id
@@ -1037,21 +1303,31 @@ async def update_submission_card(
                         message_id=submission.topic_card_message_id,
                         reply_markup=kb,
                     )
-                    await mark_card_rendered(
-                        session, submission.id, _card_render_hash(text, kb)
-                    )
-                    return True
                 except Exception:
                     pass
+                else:
+                    await _persist_layout_switch(
+                        session, submission, new_ids, layout_changed
+                    )
+                    if desc_ok:
+                        await mark_card_rendered(
+                            session,
+                            submission.id,
+                            _card_render_hash(text, kb, hash_description),
+                        )
+                    return True
+            await _persist_layout_switch(session, submission, new_ids, layout_changed)
             return False
         logger.warning(
             "Не удалось обновить карточку поста #%d в теме",
             submission.id,
             exc_info=True,
         )
+        await _persist_layout_switch(session, submission, new_ids, layout_changed)
         return False
     except TelegramRetryAfter as exc:
         _defer_card_repaint(bot, submission.id, exc.retry_after)
+        await _persist_layout_switch(session, submission, new_ids, layout_changed)
         return False
     except Exception:
         logger.warning(
@@ -1059,9 +1335,17 @@ async def update_submission_card(
             submission.id,
             exc_info=True,
         )
+        await _persist_layout_switch(session, submission, new_ids, layout_changed)
         return False
 
-    await mark_card_rendered(session, submission.id, _card_render_hash(text, kb))
+    await _persist_layout_switch(session, submission, new_ids, layout_changed)
+    # The hash covers the caption only for the detached layout, and only when
+    # the description message really reached its target: otherwise reconcile
+    # must see the card as drifted and repeat both steps.
+    if desc_ok:
+        await mark_card_rendered(
+            session, submission.id, _card_render_hash(text, kb, hash_description)
+        )
     return True
 
 
@@ -1074,10 +1358,26 @@ async def finalize_submission_card(
     if submission.topic_card_message_id is None:
         return True
 
+    await _ensure_media_loaded(session, submission)
     pub = await get_publication_by_submission(session, submission.id)
     publish_at = pub.publish_at if pub else None
 
-    text = _format_topic_card_text(submission, publish_at=publish_at)
+    detached = _description_detached(submission)
+    text = _format_topic_card_text(
+        submission, publish_at=publish_at, detached=detached
+    )
+    hash_description = submission.caption if detached else None
+    description_ids = submission.topic_media_message_ids or []
+    desc_id = description_ids[0] if detached and description_ids else None
+
+    async def _update_description() -> bool:
+        if desc_id is None or not submission.caption:
+            return True
+        return await _edit_description_message(
+            bot, desc_id, submission.caption, sub_id=submission.id
+        )
+
+    desc_ok = await _update_description()
     try:
         await _edit_card_with_retry(
             bot, submission.topic_card_message_id, text, None, sub_id=submission.id
@@ -1091,18 +1391,23 @@ async def finalize_submission_card(
             existing_topic = await get_user_topic(session, submission.user_id)
             if existing_topic and await _try_reopen_topic(bot, existing_topic.topic_id):
                 try:
+                    desc_ok = await _update_description()
                     await bot.edit_message_text(
                         text=text,
                         chat_id=config.moderator_group_id,
                         message_id=submission.topic_card_message_id,
                         reply_markup=None,
                     )
-                    await mark_card_rendered(
-                        session, submission.id, _card_render_hash(text, None)
-                    )
-                    return True
                 except Exception:
                     pass
+                else:
+                    if desc_ok:
+                        await mark_card_rendered(
+                            session,
+                            submission.id,
+                            _card_render_hash(text, None, hash_description),
+                        )
+                    return True
             return False
         logger.warning(
             "Не удалось финализировать карточку поста #%d",
@@ -1123,7 +1428,13 @@ async def finalize_submission_card(
 
     # A terminal card renders with an empty keyboard, which hashes the same as
     # the ``None`` markup sent here — so reconcile sees no drift afterwards.
-    await mark_card_rendered(session, submission.id, _card_render_hash(text, None))
+    # With a detached description the hash also covers the caption, which is
+    # only valid once the description edit went through; otherwise leave the old
+    # hash for reconcile to repair both messages.
+    if desc_ok:
+        await mark_card_rendered(
+            session, submission.id, _card_render_hash(text, None, hash_description)
+        )
     return True
 
 
@@ -1142,6 +1453,15 @@ class _CardRepair:
     markup: InlineKeyboardMarkup | None
     target_hash: str
     original_hash: str | None
+    # Set when the caption lives in its own message: the text to keep in sync,
+    # the message holding it (None = not delivered / needs sending) and the
+    # topic to send a lost description back into.
+    description: str | None = None
+    description_message_id: int | None = None
+    description_topic_id: int | None = None
+    # The card's media/description block as read at planning time; a resent
+    # description is recorded only if the row still holds this block.
+    original_media_ids: tuple[int, ...] = ()
 
 
 async def _collect_card_repairs(
@@ -1180,12 +1500,33 @@ async def _card_repair_for(
     if sub.topic_card_message_id is None:
         return None
 
-    text, kb = await _render_submission_card(bot, session, sub)
+    await _ensure_media_loaded(session, sub)
+    want = _should_detach_description(sub)
+    have = _description_detached(sub)
+    # A caption that no longer fits but is still inside the card is a pending
+    # layout switch: force the detached render so the repair splits it, even if
+    # the stored hash happens to match an inline render.
+    unfinished_split = want and not have
+    detached = want or have
+
+    text, kb = await _render_submission_card(bot, session, sub, detached=detached)
     is_terminal = sub.status in _CARD_TERMINAL_STATUSES
     markup = None if is_terminal else kb
-    target_hash = _card_render_hash(text, markup)
-    if target_hash == sub.card_rendered_hash:
+    description = sub.caption if detached else None
+    target_hash = _card_render_hash(text, markup, description)
+    if target_hash == sub.card_rendered_hash and not unfinished_split:
         return None
+
+    description_message_id = None
+    description_topic_id = None
+    if description is not None:
+        if have:
+            ids = sub.topic_media_message_ids or []
+            description_message_id = ids[0] if ids else None
+        # Always resolved: the message may vanish between planning and applying,
+        # and the resend path inside _apply_card_repair needs the topic.
+        existing_topic = await get_user_topic(session, sub.user_id)
+        description_topic_id = existing_topic.topic_id if existing_topic else None
 
     return _CardRepair(
         sub_id=sub.id,
@@ -1194,7 +1535,89 @@ async def _card_repair_for(
         markup=markup,
         target_hash=target_hash,
         original_hash=sub.card_rendered_hash,
+        description=description,
+        description_message_id=description_message_id,
+        description_topic_id=description_topic_id,
+        original_media_ids=tuple(sub.topic_media_message_ids or ()),
     )
+
+
+async def _apply_description_repair(
+    bot: Bot,
+    session_factory: async_sessionmaker[AsyncSession],
+    repair: _CardRepair,
+) -> bool:
+    """Sync the detached description message before repainting the card.
+
+    A missing description message is re-sent into the author's topic and its new
+    ID recorded in a fresh transaction. The card's IDs are deliberately *not*
+    cleared here: the card itself is alive, and dropping its IDs would orphan it
+    in the topic while Recover posts a duplicate one.
+    """
+    if repair.description is None:
+        return True
+
+    if repair.description_message_id is not None:
+        try:
+            await bot.edit_message_text(
+                text=repair.description,
+                chat_id=config.moderator_group_id,
+                message_id=repair.description_message_id,
+            )
+            return True
+        except TelegramBadRequest as exc:
+            err = str(exc).lower()
+            if "message is not modified" in err:
+                return True
+            if not any(hint in err for hint in _CARD_GONE_HINTS):
+                raise
+        # The description message is gone — fall through and re-send it.
+
+    if repair.description_topic_id is None:
+        logger.warning(
+            "Отдельное описание поста #%d потеряно, тема для повторной отправки не найдена",
+            repair.sub_id,
+        )
+        return False
+
+    try:
+        sent = await bot.send_message(
+            chat_id=config.moderator_group_id,
+            message_thread_id=repair.description_topic_id,
+            text=repair.description,
+            disable_notification=True,
+        )
+    except Exception:
+        logger.warning(
+            "Не удалось повторно отправить отдельное описание поста #%d",
+            repair.sub_id, exc_info=True,
+        )
+        return False
+
+    try:
+        async with session_factory() as session:
+            saved = await save_topic_card_ids_if_unchanged(
+                session, repair.sub_id, [sent.message_id], repair.message_id,
+                list(repair.original_media_ids),
+            )
+            await session.commit()
+    except Exception:
+        logger.warning(
+            "Не удалось сохранить ID нового описания поста #%d",
+            repair.sub_id, exc_info=True,
+        )
+        await delete_delivered_card_messages(bot, [sent.message_id], repair.sub_id)
+        return False
+    if not saved:
+        # The card was re-created meanwhile (media manager); its block is
+        # authoritative, so the description sent here is surplus.
+        logger.info(
+            "Карточка поста #%d пересоздана во время починки, описание не записано",
+            repair.sub_id,
+        )
+        await delete_delivered_card_messages(bot, [sent.message_id], repair.sub_id)
+        return False
+    return True
 
 
 async def _apply_card_repair(
@@ -1204,8 +1627,12 @@ async def _apply_card_repair(
 ) -> bool:
     """Repaint one drifted card and record it. Returns True when recorded.
 
-    ``TelegramRetryAfter`` and unexpected errors propagate.
+    The description is fixed before the card, and the hash is written only when
+    both succeeded. ``TelegramRetryAfter`` and unexpected errors propagate.
     """
+    if not await _apply_description_repair(bot, session_factory, repair):
+        return False
+
     try:
         await _edit_card_with_retry(
             bot,
@@ -1219,7 +1646,9 @@ async def _apply_card_repair(
         if any(hint in err for hint in _CARD_GONE_HINTS):
             # The card is gone for good; Recover re-creates it on demand.
             async with session_factory() as session:
-                await clear_topic_card_ids(session, repair.sub_id)
+                await clear_topic_card_ids_if_unchanged(
+                    session, repair.sub_id, repair.message_id
+                )
                 await session.commit()
             logger.info(
                 "Карточка поста #%d потеряна в теме, ссылки очищены",

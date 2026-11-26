@@ -32,7 +32,7 @@ from services.publisher import publish_post
 from services.topics_queue import request_queue_render
 from states.moderator import ModeratorReview
 from db.session import session_factory
-from utils.formatting import format_publication_summary
+from utils.formatting import build_publication_confirm
 
 from ._helpers import _delete_tracked_messages, _return_to_viewing_post
 
@@ -83,14 +83,28 @@ async def handle_publish_now_start(
         await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
         return
 
+    data = await state.get_data()
     await state.set_state(ModeratorReview.confirm_publish_now)
     await state.update_data(sub_id=callback_data.sub_id)
 
     tz = ZoneInfo(config.timezone)
     now_local = datetime.now(tz)
-    summary = format_publication_summary(sub.caption, now_local, tags=sub.tags)
+    # Длинное описание не влезает в экран подтверждения вместе с заголовком —
+    # тогда оно уходит отдельным сообщением первым, а заголовок с кнопками ниже.
+    header, detached_caption = build_publication_confirm(
+        msg.CONFIRM_PUBLISH_NOW,
+        sub_id=sub.id,
+        caption=sub.caption,
+        publish_at=now_local,
+        tags=sub.tags,
+    )
+    if detached_caption is not None:
+        sent = await callback.message.answer(detached_caption, parse_mode="HTML")
+        await state.update_data(
+            media_message_ids=data.get("media_message_ids", []) + [sent.message_id],
+        )
     schedule_msg = await callback.message.answer(
-        msg.CONFIRM_PUBLISH_NOW.format(sub_id=sub.id, summary=summary),
+        header,
         reply_markup=confirm_publish_now_kb(),
         parse_mode="HTML",
     )

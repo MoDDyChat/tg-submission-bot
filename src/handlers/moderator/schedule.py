@@ -32,7 +32,7 @@ from services.scheduler import cancel_scheduled, schedule_post
 from services.topics_queue import request_queue_render
 from services.topics_queue import render_schedule as _render_schedule
 from states.moderator import ModeratorReview
-from utils.formatting import format_publication_summary
+from utils.formatting import build_publication_confirm
 from db.session import session_factory
 
 from ._helpers import (
@@ -311,13 +311,48 @@ async def handle_pick_minute(
     await state.update_data(pub_minute=callback_data.minute)
     await state.set_state(ModeratorReview.confirm_schedule)
 
-    summary = format_publication_summary(sub.caption, publish_at_local, tags=sub.tags)
+    # Длинное описание не влезает в экран подтверждения вместе с заголовком —
+    # тогда оно уходит отдельным сообщением следом, а в заголовке остаётся пометка.
+    header, detached_caption = build_publication_confirm(
+        msg.CONFIRM_SCHEDULE,
+        sub_id=sub.id,
+        caption=sub.caption,
+        publish_at=publish_at_local,
+        tags=sub.tags,
+    )
     await callback.message.edit_text(
-        msg.CONFIRM_SCHEDULE.format(sub_id=sub.id, summary=summary),
+        header,
         reply_markup=confirm_schedule_kb(),
         parse_mode="HTML",
     )
+    if detached_caption is not None:
+        sent = await callback.message.answer(detached_caption, parse_mode="HTML")
+        await state.update_data(
+            media_message_ids=data.get("media_message_ids", []) + [sent.message_id],
+            confirm_caption_message_id=sent.message_id,
+        )
     await callback.answer()
+
+
+async def _drop_confirm_caption(callback: CallbackQuery, state: FSMContext) -> None:
+    """Удалить отдельное описание экрана подтверждения при возврате к выбору минуты.
+
+    Иначе каждый повторный выбор минуты оставляет в чате ещё одну копию.
+    """
+    data = await state.get_data()
+    caption_id = data.get("confirm_caption_message_id")
+    if caption_id is None:
+        return
+    try:
+        await callback.bot.delete_message(callback.message.chat.id, caption_id)
+    except Exception:
+        pass
+    await state.update_data(
+        media_message_ids=[
+            mid for mid in data.get("media_message_ids", []) if mid != caption_id
+        ],
+        confirm_caption_message_id=None,
+    )
 
 
 @router.callback_query(ModeratorReview.confirm_schedule, ConfirmCB.filter(F.action == "yes"))
@@ -340,6 +375,7 @@ async def handle_confirm_yes(
     now_local = datetime.now(tz)
     if publish_at_local <= now_local:
         await callback.answer(msg.SCHEDULE_TIME_PAST, show_alert=True)
+        await _drop_confirm_caption(callback, state)
         await state.set_state(ModeratorReview.picking_minute)
         date_str = f"{data['pub_day']:02d}.{data['pub_month']:02d}.{data['pub_year']}"
         occ = await get_day_occupancy(
@@ -484,6 +520,7 @@ async def handle_confirm_back(
         await state.clear()
         await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
         return
+    await _drop_confirm_caption(callback, state)
     data = await state.get_data()
     year = data.get("pub_year")
     month = data.get("pub_month")

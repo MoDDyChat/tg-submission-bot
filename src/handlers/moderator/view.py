@@ -15,7 +15,7 @@ from db.queries import get_submission_with_user
 from keyboards.moderator import submission_actions_kb
 from states.moderator import ModeratorReview
 from utils.formatting import format_submission_preview
-from utils.tags import MAX_MEDIA_CAPTION, strip_html_for_length
+from utils.tags import MAX_MEDIA_CAPTION, MAX_TEXT_CAPTION, strip_html_for_length
 
 from ._helpers import TERMINAL_STATUSES
 
@@ -51,14 +51,18 @@ async def render_submission_view(
         return False
 
     media_list = sub.media
-    text = format_submission_preview(
-        caption=sub.caption,
-        user_full_name=sub.user.full_name,
-        username=sub.user.username,
-        media_count=len(media_list),
-        status=sub.status,
-        tags=sub.tags,
-    )
+
+    def _preview(caption: str | None) -> str:
+        return format_submission_preview(
+            caption=caption,
+            user_full_name=sub.user.full_name,
+            username=sub.user.username,
+            media_count=len(media_list),
+            status=sub.status,
+            tags=sub.tags,
+        )
+
+    text = _preview(sub.caption)
 
     await state.set_state(ModeratorReview.viewing_post)
     await state.update_data(sub_id=sub_id)
@@ -99,6 +103,14 @@ async def render_submission_view(
         if not caption_fits:
             sent = await message.answer(text, parse_mode="HTML")
             media_message_ids.append(sent.message_id)
+    elif len(strip_html_for_length(text)) > MAX_TEXT_CAPTION:
+        # Text-only post at the description limit: the header and the text do
+        # not fit into one message of 4096, so the header goes without the text
+        # and the description follows as is — it alone is at most 4096.
+        sent = await message.answer(_preview(None), parse_mode="HTML")
+        media_message_ids.append(sent.message_id)
+        sent = await message.answer(sub.caption, parse_mode="HTML")
+        media_message_ids.append(sent.message_id)
     else:
         # Text-only submission: send the preview info as a regular message
         sent = await message.answer(text, parse_mode="HTML")
