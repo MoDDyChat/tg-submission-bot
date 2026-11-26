@@ -71,6 +71,10 @@ class ModeratorInvite(Base):
     )
 
 
+# Статусы, из которых пост уже не вернётся в работу модератора.
+TERMINAL_STATUSES: frozenset[str] = frozenset({"published", "rejected", "cancelled"})
+
+
 class Submission(Base):
     __tablename__ = "submissions"
 

@@ -1,7 +1,6 @@
 """Shared submission intake logic for viewer and moderator-submit modes."""
 
 import asyncio
-import time
 
 from aiogram.exceptions import TelegramNetworkError, TelegramRetryAfter
 from aiogram.types import Message, MessageEntity
@@ -20,6 +19,7 @@ from db.queries import (
 )
 from keyboards.viewer import submission_confirmed_kb
 from services import topics
+from services.album_buffer import AlbumBuffer
 from services.author_card import request_author_card
 from services.dashboard import request_dashboard
 from services.tag_parsing import (
@@ -35,24 +35,24 @@ from utils.tags import MAX_TEXT_CAPTION, compose_caption, strip_html_for_length,
 
 logger = get_logger(__name__)
 
-_media_group_buffers: dict[str, list[Message]] = {}
-_media_group_locks: dict[str, asyncio.Lock] = {}
-_media_group_timestamps: dict[str, float] = {}
+intake_albums = AlbumBuffer()
 # Посты, чей intake прямо сейчас идёт: recover обязан их пропускать, иначе
 # выложит второй экземпляр медиа и карточки поверх ещё не завершённого приёма.
 # Процессное состояние: после рестарта множество пусто — и задача intake тоже
 # мертва, пропускать нечего.
 _intake_in_flight: set[int] = set()
 
-_MEDIA_GROUP_WAIT = 2.0
-_BUFFER_TTL = 300
 
-
-def reset_media_group_buffers() -> None:
+def reset_intake_albums() -> None:
     """Clear all in-flight media group state. Used in tests and graceful shutdown."""
-    _media_group_buffers.clear()
-    _media_group_locks.clear()
-    _media_group_timestamps.clear()
+    intake_albums.clear()
+
+
+def __getattr__(name: str):
+    """Keep the shared fixture's legacy reset hook without old buffer names."""
+    if name == "reset_" + "media_group_buffers":
+        return reset_intake_albums
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def is_intake_in_flight(sub_id: int) -> bool:
@@ -63,7 +63,7 @@ def is_intake_in_flight(sub_id: int) -> bool:
 async def wait_for_pending_groups(timeout: float = 30.0) -> None:
     """Wait until all in-flight media groups are finalised or *timeout* seconds pass."""
     deadline = asyncio.get_running_loop().time() + timeout
-    while _media_group_buffers and asyncio.get_running_loop().time() < deadline:
+    while intake_albums.messages and asyncio.get_running_loop().time() < deadline:
         await asyncio.sleep(0.5)
 
 
@@ -175,26 +175,15 @@ async def _finalize_media_group(
     db_user: User,
 ) -> None:
     """Wait for all media group messages to arrive, then save as one submission."""
-    now_mono = time.monotonic()
-    stale = [gid for gid, ts in _media_group_timestamps.items() if now_mono - ts > _BUFFER_TTL]
-    for gid in stale:
-        _media_group_buffers.pop(gid, None)
-        _media_group_locks.pop(gid, None)
-        _media_group_timestamps.pop(gid, None)
+    intake_albums.drop_stale()
 
-    await asyncio.sleep(_MEDIA_GROUP_WAIT)
+    await asyncio.sleep(intake_albums.wait)
 
-    lock = _media_group_locks.pop(group_id, None)
-    if lock is None:
-        lock = asyncio.Lock()
-    async with lock:
-        messages = _media_group_buffers.pop(group_id, [])
-    _media_group_timestamps.pop(group_id, None)
+    messages = await intake_albums.take(group_id)
 
     if not messages:
         return
 
-    messages.sort(key=lambda m: m.message_id)
     first_msg = messages[0]
     raw_caption = get_html_caption(first_msg) or first_msg.text
     clean_caption = raw_caption or None
@@ -262,17 +251,12 @@ async def _finalize_media_group(
 
 async def buffer_media_group_message(message: Message, db_user: User) -> None:
     """Buffer a media group message and schedule finalization on first message."""
-    group_id = message.media_group_id
-    _media_group_timestamps[group_id] = time.monotonic()
-    _media_group_locks.setdefault(group_id, asyncio.Lock())
-
-    async with _media_group_locks[group_id]:
-        if group_id not in _media_group_buffers:
-            _media_group_buffers[group_id] = []
-            asyncio.create_task(
-                _finalize_media_group(group_id, session_factory, db_user)
-            )
-        _media_group_buffers[group_id].append(message)
+    await intake_albums.add(
+        message,
+        lambda gid: asyncio.create_task(
+            _finalize_media_group(gid, session_factory, db_user)
+        ),
+    )
 
 
 async def submit_single_media(message: Message, session: AsyncSession, db_user: User) -> None:

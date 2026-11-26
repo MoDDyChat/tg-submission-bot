@@ -176,7 +176,7 @@ async def handle_ban_reason(
         message.bot, session,
         actor=db_user,
         action_text=msg.ADMIN_NOTIFY_USER_BANNED.format(
-            actor=admin_notifications.actor_display(db_user),
+            actor=user_mention(db_user),
             user=display,
             reason=reason_html,
         ),
@@ -229,7 +229,7 @@ async def handle_unban(
         callback.bot, session,
         actor=db_user,
         action_text=msg.ADMIN_NOTIFY_USER_UNBANNED.format(
-            actor=admin_notifications.actor_display(db_user),
+            actor=user_mention(db_user),
             user=user_mention(target),
         ),
     )

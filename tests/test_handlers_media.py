@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import core.messages as msg
 from handlers.moderator import media
+from services import edit_lock
 from services.media_append import AppendResult
 from states.moderator import ModeratorReview
 from tests.helpers import FakeState, make_callback, make_media, make_message, make_sent_message, make_submission, make_user
@@ -26,7 +27,7 @@ async def test_edit_media_open_sets_state(monkeypatch) -> None:
     callback = make_callback()
 
     monkeypatch.setattr(media, "get_submission_with_user", AsyncMock(return_value=sub))
-    monkeypatch.setattr(media.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(media.media_append, "clear_append_cancel", MagicMock())
 
     await media.handle_edit_media_open(callback, AsyncMock(sub_id=5), session, state, db_user)
@@ -50,7 +51,7 @@ async def test_edit_media_open_double_click_guard(monkeypatch) -> None:
     ]
 
     monkeypatch.setattr(media, "get_submission_with_user", AsyncMock(return_value=sub))
-    monkeypatch.setattr(media.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(media.media_append, "clear_append_cancel", MagicMock())
 
     # First call
@@ -92,7 +93,7 @@ async def test_edit_media_open_lock_lost(monkeypatch) -> None:
     callback = make_callback()
 
     monkeypatch.setattr(media, "get_submission_with_user", AsyncMock(return_value=sub))
-    monkeypatch.setattr(media.edit_lock, "extend_lock", AsyncMock(return_value=False))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=False))
 
     await media.handle_edit_media_open(callback, AsyncMock(sub_id=5), session, state, db_user)
 
@@ -111,7 +112,7 @@ async def test_media_delete_last_forbidden(monkeypatch) -> None:
     callback = make_callback()
     callback_data = AsyncMock(sub_id=5, media_id=1)
 
-    monkeypatch.setattr(media.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(media, "get_submission_media", AsyncMock(return_value=single_media))
     delete_mock = AsyncMock()
     monkeypatch.setattr(media, "delete_media_unless_last", delete_mock)
@@ -130,7 +131,7 @@ async def test_media_delete_atomic_guard_false(monkeypatch) -> None:
     callback = make_callback()
     callback_data = AsyncMock(sub_id=5, media_id=1)
 
-    monkeypatch.setattr(media.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(media, "get_submission_media", AsyncMock(return_value=two))
     monkeypatch.setattr(media, "delete_media_unless_last", AsyncMock(return_value=False))
 
@@ -149,7 +150,7 @@ async def test_media_delete_ok(monkeypatch) -> None:
     callback = make_callback()
     callback_data = AsyncMock(sub_id=5, media_id=1)
 
-    monkeypatch.setattr(media.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(media, "get_submission_media", AsyncMock(return_value=two))
     delete_mock = AsyncMock(return_value=True)
     monkeypatch.setattr(media, "delete_media_unless_last", delete_mock)
@@ -172,7 +173,7 @@ async def test_media_add_start_transitions_state(monkeypatch) -> None:
     callback_data = AsyncMock(sub_id=5)
     state = FakeState({"media_added_message_ids": [101]})
 
-    monkeypatch.setattr(media.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
 
     await media.handle_media_add_start(callback, callback_data, session, state, db_user)
 
@@ -209,7 +210,7 @@ async def test_adding_single_media_ok(monkeypatch) -> None:
     sub = make_submission(sub_id=5, status="pending", media=_two_media())
     message = make_message(photo=AsyncMock())
 
-    monkeypatch.setattr(media.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(media, "get_submission_with_user", AsyncMock(return_value=sub))
     monkeypatch.setattr(media, "extract_media_info", lambda m: ("fid", "fuid", "photo"))
     monkeypatch.setattr(media.media_append, "append_media_to_submission", AsyncMock(return_value=(AppendResult.OK, 1)))
@@ -229,7 +230,7 @@ async def test_adding_single_media_invalid_composition(monkeypatch) -> None:
     sub = make_submission(sub_id=5, status="pending", media=_two_media())
     message = make_message(photo=AsyncMock())
 
-    monkeypatch.setattr(media.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(media, "get_submission_with_user", AsyncMock(return_value=sub))
     monkeypatch.setattr(media, "extract_media_info", lambda m: ("fid", "fuid", "photo"))
     monkeypatch.setattr(media.media_append, "append_media_to_submission", AsyncMock(return_value=(AppendResult.INVALID_COMPOSITION, 0)))
@@ -259,7 +260,7 @@ async def test_media_done_waits_for_pending(monkeypatch) -> None:
     state = FakeState({"media_sig_open": [1, 2], "sub_id": 5})
     sub = make_submission(sub_id=5, status="pending", media=_two_media())
 
-    monkeypatch.setattr(media.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(media, "get_submission_with_user", AsyncMock(return_value=sub))
     monkeypatch.setattr(media.media_append, "wait_for_pending_append", AsyncMock())
     monkeypatch.setattr(media, "render_submission_view", AsyncMock(return_value=True))
@@ -277,7 +278,7 @@ async def test_media_done_with_change(monkeypatch) -> None:
     state = FakeState({"media_sig_open": [1], "sub_id": 5})
     sub = make_submission(sub_id=5, status="pending", media=_two_media())
 
-    monkeypatch.setattr(media.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(media, "get_submission_with_user", AsyncMock(return_value=sub))
     monkeypatch.setattr(media.media_append, "wait_for_pending_append", AsyncMock())
     monkeypatch.setattr(
@@ -310,7 +311,7 @@ async def test_media_done_deletes_replacement_when_commit_fails(monkeypatch) -> 
     state = FakeState({"media_sig_open": [1], "sub_id": 5})
     sub = make_submission(sub_id=5, status="pending", media=_two_media())
 
-    monkeypatch.setattr(media.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(media, "get_submission_with_user", AsyncMock(return_value=sub))
     monkeypatch.setattr(media.media_append, "wait_for_pending_append", AsyncMock())
     monkeypatch.setattr(
@@ -336,7 +337,7 @@ async def test_media_done_repost_failure_rollback(monkeypatch) -> None:
     state = FakeState({"media_sig_open": [1], "sub_id": 5})
     sub = make_submission(sub_id=5, status="pending", media=_two_media())
 
-    monkeypatch.setattr(media.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(media, "get_submission_with_user", AsyncMock(return_value=sub))
     monkeypatch.setattr(media.media_append, "wait_for_pending_append", AsyncMock())
     monkeypatch.setattr(media.topics, "repost_submission_card", AsyncMock(side_effect=ValueError("fail")))
@@ -360,7 +361,7 @@ async def test_media_done_without_change(monkeypatch) -> None:
     state = FakeState({"media_sig_open": [1, 2], "sub_id": 5})
     sub = make_submission(sub_id=5, status="pending", media=two)
 
-    monkeypatch.setattr(media.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(media, "get_submission_with_user", AsyncMock(return_value=sub))
     monkeypatch.setattr(media.media_append, "wait_for_pending_append", AsyncMock())
     monkeypatch.setattr(media.topics, "repost_submission_card", AsyncMock())
@@ -383,7 +384,7 @@ async def test_media_done_deletes_prompt_message(monkeypatch) -> None:
     state = FakeState({"media_sig_open": [1, 2], "sub_id": 5, "prompt_message_id": 42})
     sub = make_submission(sub_id=5, status="pending", media=_two_media())
 
-    monkeypatch.setattr(media.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(media, "get_submission_with_user", AsyncMock(return_value=sub))
     monkeypatch.setattr(media.media_append, "wait_for_pending_append", AsyncMock())
     monkeypatch.setattr(media.topics, "repost_submission_card", AsyncMock())
@@ -405,7 +406,7 @@ async def test_media_done_stale_callback(monkeypatch) -> None:
     callback_data = AsyncMock(sub_id=5)
     state = FakeState({"sub_id": 5})
 
-    monkeypatch.setattr(media.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(media, "render_submission_view", AsyncMock())
     repost_mock = AsyncMock()
     monkeypatch.setattr(media.topics, "repost_submission_card", repost_mock)

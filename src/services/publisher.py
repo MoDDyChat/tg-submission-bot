@@ -4,7 +4,6 @@ import asyncio
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError, TelegramRetryAfter
-from aiogram.types import InputMediaAnimation, InputMediaDocument, InputMediaPhoto, InputMediaVideo
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -32,16 +31,10 @@ from services.author_card import request_author_card
 from services.dashboard import request_dashboard
 from services.topics_queue import request_queue_render
 from services.topics_queue import render_schedule as _render_schedule
+from utils.media import input_media_class, send_method_name
 from utils.tags import compose_caption
 
 logger = get_logger(__name__)
-
-MEDIA_TYPE_MAP = {
-    "photo": InputMediaPhoto,
-    "video": InputMediaVideo,
-    "animation": InputMediaAnimation,
-    "document": InputMediaDocument,
-}
 
 _TELEGRAM_TIMEOUT = 30.0
 
@@ -178,12 +171,7 @@ async def publish_post(
 
                 elif len(media_list) == 1:
                     m = media_list[0]
-                    send_fn = {
-                        "photo": bot.send_photo,
-                        "video": bot.send_video,
-                        "animation": bot.send_animation,
-                        "document": bot.send_document,
-                    }.get(m.media_type, bot.send_document)
+                    send_fn = getattr(bot, send_method_name(m.media_type))
                     result = await asyncio.wait_for(
                         send_fn(
                             config.channel_id,
@@ -199,7 +187,7 @@ async def publish_post(
                 else:
                     group = []
                     for i, item in enumerate(media_list):
-                        cls = MEDIA_TYPE_MAP.get(item.media_type, InputMediaDocument)
+                        cls = input_media_class(item.media_type)
                         group.append(cls(
                             media=item.file_id,
                             caption=caption if i == 0 else None,

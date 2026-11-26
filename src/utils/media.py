@@ -1,4 +1,34 @@
-from aiogram.types import Message
+from aiogram.types import (
+    InputMediaAnimation,
+    InputMediaDocument,
+    InputMediaPhoto,
+    InputMediaVideo,
+    Message,
+)
+
+# media_type → (класс InputMedia для альбома, имя метода Bot для одиночной отправки).
+# Неизвестный тип уходит как документ — так было во всех трёх копиях.
+MEDIA_TYPES = {
+    "photo": (InputMediaPhoto, "send_photo"),
+    "video": (InputMediaVideo, "send_video"),
+    "animation": (InputMediaAnimation, "send_animation"),
+    "document": (InputMediaDocument, "send_document"),
+}
+
+
+def input_media_class(media_type: str) -> type:
+    """InputMedia class for an album item; unknown types fall back to document."""
+    return MEDIA_TYPES.get(media_type, MEDIA_TYPES["document"])[0]
+
+
+def send_method_name(media_type: str) -> str:
+    """``Bot.send_*`` method name for a single media item."""
+    return MEDIA_TYPES.get(media_type, MEDIA_TYPES["document"])[1]
+
+
+def answer_method_name(media_type: str) -> str:
+    """``Message.answer_*`` method name for a single media item."""
+    return "answer_" + send_method_name(media_type).removeprefix("send_")
 
 
 def extract_media_info(message: Message) -> tuple[str, str, str] | None:

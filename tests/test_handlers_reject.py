@@ -57,6 +57,9 @@ async def test_handle_reject_aborts_on_lock_lost(monkeypatch) -> None:
 
     callback.answer.assert_awaited_once_with(msg.MODERATOR_LOCK_LOST, show_alert=True)
     assert state.cleared is True
+    assert state.state is None
+    # No reason prompt may be sent after the lock is gone.
+    callback.message.answer.assert_not_awaited()
 
 
 # ── handle_reject_reason ─────────────────────────────────────────────
@@ -128,6 +131,7 @@ async def test_handle_reject_reason_aborts_on_lock_lost(monkeypatch) -> None:
 
     await reject.handle_reject_reason(message, session, state, db_user)
 
+    message.answer.assert_awaited_once_with(msg.MODERATOR_LOCK_LOST)
     transition.assert_not_awaited()
     assert state.cleared is True
 
@@ -152,7 +156,8 @@ async def test_handle_reject_reason_race_loser_skips_side_effects(monkeypatch) -
     render_queue = Mock()
     monkeypatch.setattr(reject, "request_queue_render", render_queue)
     monkeypatch.setattr(reject, "_drop_pending_publication", AsyncMock())
-    monkeypatch.setattr(reject, "_delete_tracked_messages", AsyncMock())
+    delete_tracked = AsyncMock()
+    monkeypatch.setattr(reject, "_delete_tracked_messages", delete_tracked)
 
     await reject.handle_reject_reason(message, session, state, db_user)
 
@@ -162,6 +167,9 @@ async def test_handle_reject_reason_race_loser_skips_side_effects(monkeypatch) -
     finalize_card.assert_not_awaited()
     message.bot.send_message.assert_not_awaited()
     render_queue.assert_not_called()
+    # The loser leaves the preview/media in place for the winner's path.
+    message.delete.assert_not_awaited()
+    delete_tracked.assert_not_awaited()
 
 
 # ── handle_reject_silent ─────────────────────────────────────────────
@@ -197,6 +205,29 @@ async def test_handle_reject_silent_rejects_without_notification(monkeypatch) ->
     assert state.cleared is True
 
 
+async def test_handle_reject_silent_aborts_on_lock_lost(monkeypatch) -> None:
+    session = AsyncMock()
+    state = FakeState({"sub_id": 7})
+    db_user = make_user()
+    callback = make_callback()
+    transition = AsyncMock(return_value=True)
+
+    monkeypatch.setattr(
+        reject, "get_submission_with_user",
+        AsyncMock(return_value=make_submission(sub_id=7)),
+    )
+    monkeypatch.setattr(reject.edit_lock, "extend_lock", AsyncMock(return_value=False))
+    monkeypatch.setattr(reject, "transition_submission_status", transition)
+
+    await reject.handle_reject_silent(callback, AsyncMock(sub_id=7), session, state, db_user)
+
+    callback.answer.assert_awaited_once_with(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    transition.assert_not_awaited()
+    assert state.cleared is True
+    # No «отклонён» confirmation may be posted after the lock is gone.
+    callback.message.answer.assert_not_awaited()
+
+
 async def test_handle_reject_silent_race_loser_skips_side_effects(monkeypatch) -> None:
     """Loser of a double click must not touch notifications or renders."""
     session = AsyncMock()
@@ -217,6 +248,8 @@ async def test_handle_reject_silent_race_loser_skips_side_effects(monkeypatch) -
     render_queue = Mock()
     monkeypatch.setattr(reject, "request_queue_render", render_queue)
     monkeypatch.setattr(reject, "_drop_pending_publication", AsyncMock())
+    delete_tracked = AsyncMock()
+    monkeypatch.setattr(reject, "_delete_tracked_messages", delete_tracked)
 
     await reject.handle_reject_silent(callback, AsyncMock(sub_id=7), session, state, db_user)
 
@@ -225,6 +258,10 @@ async def test_handle_reject_silent_race_loser_skips_side_effects(monkeypatch) -
     finalize_card.assert_not_awaited()
     callback.bot.send_message.assert_not_awaited()
     render_queue.assert_not_called()
+    # Unlike the reason path, the silent loser keeps the FSM state and preview.
+    assert state.cleared is False
+    delete_tracked.assert_not_awaited()
+    callback.message.answer.assert_not_awaited()
 
 
 # ── scheduled posts: publication must be dropped ─────────────────────

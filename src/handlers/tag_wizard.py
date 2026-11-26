@@ -3,16 +3,14 @@
 import html
 
 from aiogram import F, Router
-from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State
 from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import core.messages as msg
-from core.config import config
 from core.logging import get_logger
-from db.models import TagPresetEntry, TagPresetSection, User
+from db.models import TERMINAL_STATUSES, TagPresetEntry, TagPresetSection, User
 from db.queries import (
     get_submission_with_user,
     list_tag_preset_sections,
@@ -22,7 +20,7 @@ from db.queries import (
 from filters.not_command import NotCommand
 from keyboards.callbacks import SubmissionCB, TagWizardCB
 from keyboards.tags import custom_tag_token, tags_custom_kb, tags_preset_page_kb
-from services import edit_lock, topic_notifications, topics
+from services import topic_notifications, topics
 from services.tag_parsing import deserialize_suggested
 from states.moderator import ModeratorReview
 from utils.tags import (
@@ -37,12 +35,11 @@ from utils.tags import (
     strip_html_for_length,
     validate_caption_length,
 )
-from handlers.moderator._helpers import _extend_submission_lock_from_state as _extend_lock_from_state
+from handlers.moderator._helpers import _ensure_submission_lock, edit_or_send_tracked
 
 logger = get_logger(__name__)
 
 router = Router()
-TERMINAL_STATUSES = {"cancelled", "published", "rejected"}
 
 
 def _assemble_wizard_tags(data: dict, sections: list[TagPresetSection]) -> list[str]:
@@ -247,34 +244,16 @@ async def _render_wizard_message(
     )
     await state.set_state(target_state)
 
-    target_message_id = message_id or data.get("wizard_message_id")
-    if target_message_id is not None:
-        try:
-            await bot.edit_message_text(
-                text,
-                chat_id=chat_id,
-                message_id=target_message_id,
-                parse_mode="HTML",
-                reply_markup=reply_markup,
-            )
-            await state.update_data(wizard_message_id=target_message_id)
-            return target_message_id
-        except TelegramBadRequest as exc:
-            error_text = str(exc).lower()
-            if "message is not modified" in error_text:
-                await state.update_data(wizard_message_id=target_message_id)
-                return target_message_id
-            if "message to edit not found" not in error_text:
-                logger.warning("Ошибка edit wizard message: %s", exc)
-
-    sent = await bot.send_message(
+    return await edit_or_send_tracked(
+        bot,
         chat_id,
+        state,
         text,
-        parse_mode="HTML",
-        reply_markup=reply_markup,
+        reply_markup,
+        state_key="wizard_message_id",
+        message_id=message_id,
+        warning="Ошибка edit wizard message: %s",
     )
-    await state.update_data(wizard_message_id=sent.message_id)
-    return sent.message_id
 
 
 @router.callback_query(SubmissionCB.filter(F.action == "edit_tags"))
@@ -291,14 +270,9 @@ async def handle_edit_tags_start(
         await callback.answer(msg.SUBMISSION_NOT_AVAILABLE, show_alert=True)
         return
 
-    # Extend lock to keep session alive
-    still_mine = await edit_lock.extend_lock(
-        session, "submission", str(callback_data.sub_id), db_user.id,
-        ttl_seconds=config.edit_lock_ttl_seconds,
-    )
-    if not still_mine:
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(
+        callback, session, state, db_user.id, sub_id=callback_data.sub_id, alert=True,
+    ):
         return
 
     sections, grouped = await _load_presets(session)
@@ -343,9 +317,7 @@ async def handle_toggle_preset(
     state: FSMContext,
     db_user: User,
 ) -> None:
-    if not await _extend_lock_from_state(session, state, db_user.id):
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(callback, session, state, db_user.id, alert=True):
         return
     raw_value = callback_data.value or ""
     try:
@@ -399,9 +371,7 @@ async def handle_next_page(
     state: FSMContext,
     db_user: User,
 ) -> None:
-    if not await _extend_lock_from_state(session, state, db_user.id):
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(callback, session, state, db_user.id, alert=True):
         return
     sections = await list_tag_preset_sections(session)
     data = await state.get_data()
@@ -427,9 +397,7 @@ async def handle_prev_page(
     state: FSMContext,
     db_user: User,
 ) -> None:
-    if not await _extend_lock_from_state(session, state, db_user.id):
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(callback, session, state, db_user.id, alert=True):
         return
     data = await state.get_data()
     current_index = data.get("wizard_page_index", 0)
@@ -454,13 +422,9 @@ async def handle_custom_tags_text(
     state: FSMContext,
     db_user: User,
 ) -> None:
-    if not await _extend_lock_from_state(session, state, db_user.id):
-        await state.clear()
-        try:
-            await message.delete()
-        except Exception:
-            pass
-        await message.answer(msg.MODERATOR_LOCK_LOST)
+    if not await _ensure_submission_lock(
+        message, session, state, db_user.id, alert=False, delete_event_message=True,
+    ):
         return
     logger.debug("tag_wizard: custom text=%s", message.text)
     # Пробел разделяет теги, разделитель — держит связку: «A | #B» останется одним тегом.
@@ -503,9 +467,7 @@ async def handle_remove_custom_tag(
     state: FSMContext,
     db_user: User,
 ) -> None:
-    if not await _extend_lock_from_state(session, state, db_user.id):
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(callback, session, state, db_user.id, alert=True):
         return
     data = await state.get_data()
     custom = [tag for tag in data.get("wizard_custom", []) if isinstance(tag, str)]
@@ -537,9 +499,7 @@ async def handle_back_to_presets(
     state: FSMContext,
     db_user: User,
 ) -> None:
-    if not await _extend_lock_from_state(session, state, db_user.id):
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(callback, session, state, db_user.id, alert=True):
         return
     sections = await list_tag_preset_sections(session)
     if not sections:
@@ -570,13 +530,9 @@ async def handle_custom_finish(
     sub_id = data["sub_id"]
 
     # Extend lock before committing changes
-    still_mine = await edit_lock.extend_lock(
-        session, "submission", str(sub_id), db_user.id,
-        ttl_seconds=config.edit_lock_ttl_seconds,
-    )
-    if not still_mine:
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(
+        callback, session, state, db_user.id, sub_id=sub_id, alert=True,
+    ):
         return
 
     sub = await get_submission_with_user(session, sub_id)
@@ -628,11 +584,11 @@ async def handle_custom_finish(
         except Exception:
             pass
 
-        from handlers.moderator._helpers import _send_submission_view
+        from handlers.moderator.view import render_submission_view
 
         sub = await get_submission_with_user(session, sub_id)
         if sub:
-            await _send_submission_view(callback.message, session, sub_id, state)
+            await render_submission_view(callback.message, session, sub_id, state)
             if tags_changed:
                 await topic_notifications.notify_tags_changed(
                     callback.bot, session, sub, db_user, old_tags, final_tags

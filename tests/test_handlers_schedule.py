@@ -10,6 +10,7 @@ import core.messages as msg
 from core.config import config
 from handlers.moderator import schedule
 from keyboards.callbacks import CalendarCB, SubmissionCB, TimeCB
+from services import edit_lock
 from services.schedule_occupancy import DayOccupancy
 from states.moderator import ModeratorReview
 from tests.helpers import FakeState, make_callback, make_publication, make_submission, make_user
@@ -35,7 +36,7 @@ async def test_schedule_confirm_calls_render_schedule(monkeypatch) -> None:
     })
 
     monkeypatch.setattr(schedule, "get_submission_with_user", AsyncMock(return_value=sub))
-    monkeypatch.setattr(schedule.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(schedule, "get_publication_by_submission", AsyncMock(return_value=None))
     mock_transition = AsyncMock(return_value=True)
     monkeypatch.setattr(schedule, "transition_submission_status", mock_transition)
@@ -82,7 +83,7 @@ async def test_schedule_confirm_answers_before_slow_telegram_calls(monkeypatch) 
         )
 
     monkeypatch.setattr(schedule, "get_submission_with_user", AsyncMock(return_value=sub))
-    monkeypatch.setattr(schedule.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(schedule, "get_publication_by_submission", AsyncMock(return_value=None))
     monkeypatch.setattr(schedule, "transition_submission_status", AsyncMock(return_value=True))
     monkeypatch.setattr(schedule, "create_publication", AsyncMock(return_value=pub))
@@ -123,7 +124,7 @@ async def _run_confirm_with_existing_pub(monkeypatch, pub) -> tuple[AsyncMock, A
     notify_rescheduled = AsyncMock()
 
     monkeypatch.setattr(schedule, "get_submission_with_user", AsyncMock(return_value=sub))
-    monkeypatch.setattr(schedule.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(schedule, "get_publication_by_submission", AsyncMock(return_value=pub))
     monkeypatch.setattr(schedule, "reschedule_publication", AsyncMock(return_value=True))
     monkeypatch.setattr(schedule, "create_publication", AsyncMock(return_value=pub))
@@ -182,7 +183,7 @@ async def test_schedule_confirm_double_click_loser_creates_nothing(monkeypatch) 
     create_pub = AsyncMock()
     mock_schedule_post = AsyncMock()
     monkeypatch.setattr(schedule, "get_submission_with_user", AsyncMock(return_value=sub))
-    monkeypatch.setattr(schedule.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(schedule, "get_publication_by_submission", AsyncMock(return_value=None))
     monkeypatch.setattr(schedule, "transition_submission_status", AsyncMock(return_value=False))
     monkeypatch.setattr(schedule, "create_publication", create_pub)
@@ -226,7 +227,7 @@ async def test_schedule_confirm_reschedule_loser_spares_job(monkeypatch) -> None
     mock_schedule_post = AsyncMock()
     notify_rescheduled = AsyncMock()
     monkeypatch.setattr(schedule, "get_submission_with_user", AsyncMock(return_value=sub))
-    monkeypatch.setattr(schedule.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(schedule, "get_publication_by_submission", AsyncMock(return_value=pub))
     monkeypatch.setattr(schedule, "reschedule_publication", AsyncMock(return_value=False))
     monkeypatch.setattr(schedule, "cancel_scheduled", mock_cancel)
@@ -258,7 +259,7 @@ async def test_calendar_day_shows_busy_block_and_marks_hour(monkeypatch) -> None
         minute_slots={(12, 0)},
         entries=[(datetime(2027, 1, 15, 12, 0), 45)],
     )
-    monkeypatch.setattr(schedule, "_extend_submission_lock_from_state", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     mock_get_day_occupancy = AsyncMock(return_value=occ)
     monkeypatch.setattr(schedule, "get_day_occupancy", mock_get_day_occupancy)
 
@@ -286,7 +287,7 @@ async def test_pick_hour_marks_busy_minute_only_for_busy_hour(monkeypatch) -> No
         minute_slots={(12, 0)},
         entries=[(datetime(2027, 1, 15, 12, 0), 45)],
     )
-    monkeypatch.setattr(schedule, "_extend_submission_lock_from_state", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(schedule, "get_day_occupancy", AsyncMock(return_value=occ))
 
     # Hour 12 -> minute 00 is busy
@@ -326,7 +327,7 @@ async def test_schedule_start_shows_busy_days_and_excludes_self(monkeypatch) -> 
 
     today = datetime.now(ZoneInfo(config.timezone))
     monkeypatch.setattr(schedule, "get_submission_with_user", AsyncMock(return_value=sub))
-    monkeypatch.setattr(schedule.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     mock_get_month_occupancy = AsyncMock(return_value={today.day: 2})
     monkeypatch.setattr(schedule, "get_month_occupancy", mock_get_month_occupancy)
 
@@ -352,7 +353,7 @@ async def test_pick_hour_no_busy_block_when_no_entries(monkeypatch) -> None:
     callback = make_callback()
 
     occ = DayOccupancy()
-    monkeypatch.setattr(schedule, "_extend_submission_lock_from_state", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(schedule, "get_day_occupancy", AsyncMock(return_value=occ))
 
     state = FakeState({"sub_id": 6, "pub_year": 2027, "pub_month": 1, "pub_day": 15})
@@ -375,7 +376,7 @@ async def test_confirm_no_returns_to_viewing_post(monkeypatch) -> None:
             "prompt_message_id": 13,
         }
     )
-    monkeypatch.setattr(schedule.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
 
     await schedule.handle_confirm_no(callback, session, state, user)
 

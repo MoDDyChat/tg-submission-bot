@@ -207,7 +207,7 @@ async def notify_role_change(
     third-person audit line, so they are notified exactly once either way.
     """
     action_text = _ACTION_TEXTS[action].format(
-        actor=admin_notifications.actor_display(actor),
+        actor=user_mention(actor),
         user=user_mention(target),
     )
     await admin_notifications.notify_admins(

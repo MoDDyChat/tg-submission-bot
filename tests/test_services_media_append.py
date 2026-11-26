@@ -109,22 +109,22 @@ async def test_append_media_empty_items() -> None:
 
 
 def test_reset_append_buffers() -> None:
-    """reset_append_buffers() clears all module dicts."""
+    """reset_append_albums() clears all module dicts."""
     import services.media_append as m
 
-    m._append_buffers["x"] = []
-    m._append_locks["x"] = asyncio.Lock()
-    m._append_timestamps["x"] = 1.0
+    m.append_albums.messages["x"] = []
+    m.append_albums.locks["x"] = asyncio.Lock()
+    m.append_albums.timestamps["x"] = 1.0
     m._append_sub_ids["x"] = 1
     m._append_done["x"] = asyncio.Event()
     m._append_cancelled[1] = True
     m._sub_write_locks[1] = asyncio.Lock()
 
-    m.reset_append_buffers()
+    m.reset_append_albums()
 
-    assert m._append_buffers == {}
-    assert m._append_locks == {}
-    assert m._append_timestamps == {}
+    assert m.append_albums.messages == {}
+    assert m.append_albums.locks == {}
+    assert m.append_albums.timestamps == {}
     assert m._append_sub_ids == {}
     assert m._append_done == {}
     assert m._append_cancelled == {}
@@ -176,12 +176,12 @@ async def test_multi_album_cancel() -> None:
     msg1 = make_message(message_id=1, media_group_id=g1)
     msg2 = make_message(message_id=2, media_group_id=g2)
 
-    m._append_buffers[g1] = [msg1]
-    m._append_buffers[g2] = [msg2]
-    m._append_locks[g1] = asyncio.Lock()
-    m._append_locks[g2] = asyncio.Lock()
-    m._append_timestamps[g1] = time.monotonic()
-    m._append_timestamps[g2] = time.monotonic()
+    m.append_albums.messages[g1] = [msg1]
+    m.append_albums.messages[g2] = [msg2]
+    m.append_albums.locks[g1] = asyncio.Lock()
+    m.append_albums.locks[g2] = asyncio.Lock()
+    m.append_albums.timestamps[g1] = time.monotonic()
+    m.append_albums.timestamps[g2] = time.monotonic()
     m._append_sub_ids[g1] = sub_id
     m._append_sub_ids[g2] = sub_id
     m._append_done[g1] = asyncio.Event()
@@ -251,8 +251,8 @@ async def test_buffer_append_lock_creation() -> None:
     ):
         await m.buffer_append_media_group(msg, sub_id=42, moderator_id=1)
 
-    assert group_id in m._append_locks
-    assert isinstance(m._append_locks[group_id], asyncio.Lock)
+    assert group_id in m.append_albums.locks
+    assert isinstance(m.append_albums.locks[group_id], asyncio.Lock)
 
 
 async def test_buffer_append_accumulates_messages() -> None:
@@ -272,9 +272,9 @@ async def test_buffer_append_accumulates_messages() -> None:
         await m.buffer_append_media_group(msg2, sub_id=42, moderator_id=1)
         await m.buffer_append_media_group(msg3, sub_id=42, moderator_id=1)
 
-    assert group_id in m._append_buffers
-    assert len(m._append_buffers[group_id]) == 3
-    assert m._append_buffers[group_id] == [msg1, msg2, msg3]
+    assert group_id in m.append_albums.messages
+    assert len(m.append_albums.messages[group_id]) == 3
+    assert m.append_albums.messages[group_id] == [msg1, msg2, msg3]
 
 
 async def test_buffer_append_sleep_before_finalize() -> None:
@@ -287,9 +287,9 @@ async def test_buffer_append_sleep_before_finalize() -> None:
     session = AsyncMock()
     sf = FakeSessionFactory(session)
 
-    m._append_buffers[group_id] = [msg]
-    m._append_locks[group_id] = asyncio.Lock()
-    m._append_timestamps[group_id] = time.monotonic()
+    m.append_albums.messages[group_id] = [msg]
+    m.append_albums.locks[group_id] = asyncio.Lock()
+    m.append_albums.timestamps[group_id] = time.monotonic()
     m._append_sub_ids[group_id] = sub_id
     m._append_done[group_id] = asyncio.Event()
 
@@ -303,7 +303,7 @@ async def test_buffer_append_sleep_before_finalize() -> None:
         mock_get_sub.return_value = make_submission(sub_id=sub_id, media=[])
         await m._finalize_append(group_id, sf, sub_id, moderator_id=1)
 
-    mock_sleep.assert_awaited_once_with(m._WAIT)
+    mock_sleep.assert_awaited_once_with(m.append_albums.wait)
 
 
 async def test_buffer_append_done_event_lifecycle() -> None:
@@ -354,16 +354,16 @@ async def test_buffer_append_stale_ttl_cleanup() -> None:
     sf = FakeSessionFactory(session)
 
     # Stale buffer — timestamp older than _BUFFER_TTL (300s)
-    m._append_buffers[group_id] = [msg_stale]
-    m._append_locks[group_id] = asyncio.Lock()
-    m._append_timestamps[group_id] = time.monotonic() - 301
+    m.append_albums.messages[group_id] = [msg_stale]
+    m.append_albums.locks[group_id] = asyncio.Lock()
+    m.append_albums.timestamps[group_id] = time.monotonic() - 301
     m._append_sub_ids[group_id] = sub_id
     m._append_done[group_id] = asyncio.Event()
 
     # Fresh buffer (will be finalized)
-    m._append_buffers[fresh_group] = [msg_fresh]
-    m._append_locks[fresh_group] = asyncio.Lock()
-    m._append_timestamps[fresh_group] = time.monotonic()
+    m.append_albums.messages[fresh_group] = [msg_fresh]
+    m.append_albums.locks[fresh_group] = asyncio.Lock()
+    m.append_albums.timestamps[fresh_group] = time.monotonic()
     m._append_sub_ids[fresh_group] = sub_id
     m._append_done[fresh_group] = asyncio.Event()
 
@@ -378,9 +378,9 @@ async def test_buffer_append_stale_ttl_cleanup() -> None:
         await m._finalize_append(fresh_group, sf, sub_id, moderator_id=1)
 
     # Stale group must be cleaned up entirely
-    assert group_id not in m._append_buffers
-    assert group_id not in m._append_locks
-    assert group_id not in m._append_timestamps
+    assert group_id not in m.append_albums.messages
+    assert group_id not in m.append_albums.locks
+    assert group_id not in m.append_albums.timestamps
     assert group_id not in m._append_sub_ids
     assert group_id not in m._append_done
 
@@ -395,9 +395,9 @@ async def test_buffer_append_cancellation_prevents_finalize() -> None:
     session = AsyncMock()
     sf = FakeSessionFactory(session)
 
-    m._append_buffers[group_id] = [msg]
-    m._append_locks[group_id] = asyncio.Lock()
-    m._append_timestamps[group_id] = time.monotonic()
+    m.append_albums.messages[group_id] = [msg]
+    m.append_albums.locks[group_id] = asyncio.Lock()
+    m.append_albums.timestamps[group_id] = time.monotonic()
     m._append_sub_ids[group_id] = sub_id
     m._append_done[group_id] = asyncio.Event()
     m._append_cancelled[sub_id] = True
@@ -411,3 +411,5 @@ async def test_buffer_append_cancellation_prevents_finalize() -> None:
         await m._finalize_append(group_id, sf, sub_id, moderator_id=1)
 
     mock_append.assert_not_called()
+    # Cancelled albums stay in the buffer until the TTL sweep, as before.
+    assert m.append_albums.messages[group_id] == [msg]

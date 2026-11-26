@@ -5,7 +5,9 @@ from unittest.mock import AsyncMock
 
 import core.messages as msg
 from handlers.moderator import _helpers as moderator_helpers
+from handlers.moderator import view as moderator_view
 from handlers import tag_wizard
+from services import edit_lock
 from keyboards.callbacks import SubmissionCB
 from states.moderator import ModeratorReview
 from tests.helpers import (
@@ -176,7 +178,7 @@ async def test_edit_tags_start_prefills_sections_and_unknown_from_suggested(monk
     monkeypatch.setattr(tag_wizard, "_load_presets", AsyncMock(return_value=(sections, grouped)))
     monkeypatch.setattr(tag_wizard, "get_submission_with_user", AsyncMock(return_value=sub))
     monkeypatch.setattr(tag_wizard, "_render_wizard_message", AsyncMock())
-    monkeypatch.setattr(tag_wizard.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
 
     await tag_wizard.handle_edit_tags_start(
         callback, SubmissionCB(action="edit_tags", sub_id=5), AsyncMock(), state, db_user
@@ -200,7 +202,7 @@ async def test_edit_tags_start_does_not_prefill_fuzzy_match(monkeypatch) -> None
     monkeypatch.setattr(tag_wizard, "_load_presets", AsyncMock(return_value=(sections, grouped)))
     monkeypatch.setattr(tag_wizard, "get_submission_with_user", AsyncMock(return_value=sub))
     monkeypatch.setattr(tag_wizard, "_render_wizard_message", AsyncMock())
-    monkeypatch.setattr(tag_wizard.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
 
     await tag_wizard.handle_edit_tags_start(
         callback, SubmissionCB(action="edit_tags", sub_id=5), AsyncMock(), state, db_user
@@ -226,7 +228,7 @@ async def test_edit_tags_start_no_prefill_when_tags_present(monkeypatch) -> None
     monkeypatch.setattr(tag_wizard, "_load_presets", AsyncMock(return_value=(sections, grouped)))
     monkeypatch.setattr(tag_wizard, "get_submission_with_user", AsyncMock(return_value=sub))
     monkeypatch.setattr(tag_wizard, "_render_wizard_message", AsyncMock())
-    monkeypatch.setattr(tag_wizard.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
 
     await tag_wizard.handle_edit_tags_start(
         callback, SubmissionCB(action="edit_tags", sub_id=5), AsyncMock(), state, db_user
@@ -247,7 +249,7 @@ async def test_edit_tags_start_clears_stale_suggested_unknown(monkeypatch) -> No
     monkeypatch.setattr(tag_wizard, "_load_presets", AsyncMock(return_value=(sections, grouped)))
     monkeypatch.setattr(tag_wizard, "get_submission_with_user", AsyncMock(return_value=sub))
     monkeypatch.setattr(tag_wizard, "_render_wizard_message", AsyncMock())
-    monkeypatch.setattr(tag_wizard.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
 
     await tag_wizard.handle_edit_tags_start(
         callback, SubmissionCB(action="edit_tags", sub_id=5), AsyncMock(), state, db_user
@@ -289,7 +291,7 @@ async def test_render_wizard_message_keeps_existing_message_on_not_modified(monk
     bot = make_message().bot
 
     monkeypatch.setattr(tag_wizard, "_load_presets", AsyncMock(return_value=(sections, grouped)))
-    monkeypatch.setattr(tag_wizard, "TelegramBadRequest", FakeBadRequest)
+    monkeypatch.setattr(moderator_helpers, "TelegramBadRequest", FakeBadRequest)
     bot.edit_message_text.side_effect = FakeBadRequest("message is not modified")
 
     message_id = await tag_wizard._render_wizard_message(bot, 99, state, AsyncMock(), message_id=55)
@@ -311,7 +313,7 @@ async def test_render_wizard_message_sends_new_message_when_original_missing(mon
     bot.send_message.return_value = make_sent_message(99, chat_id=77)
 
     monkeypatch.setattr(tag_wizard, "_load_presets", AsyncMock(return_value=(sections, grouped)))
-    monkeypatch.setattr(tag_wizard, "TelegramBadRequest", FakeBadRequest)
+    monkeypatch.setattr(moderator_helpers, "TelegramBadRequest", FakeBadRequest)
     bot.edit_message_text.side_effect = FakeBadRequest("message to edit not found")
 
     message_id = await tag_wizard._render_wizard_message(bot, 77, state, AsyncMock(), message_id=55)
@@ -324,7 +326,7 @@ async def test_render_wizard_message_sends_new_message_when_original_missing(mon
 async def test_handle_custom_tags_text_appends_unique_tags_and_rerenders(monkeypatch) -> None:
     rerender = AsyncMock()
     monkeypatch.setattr(tag_wizard, "_render_wizard_message", rerender)
-    monkeypatch.setattr(tag_wizard, "_extend_lock_from_state", AsyncMock(return_value=True))
+    monkeypatch.setattr(moderator_helpers, "_extend_submission_lock_from_state", AsyncMock(return_value=True))
 
     state = FakeState({"sub_id": 1, "wizard_custom": ["existing"]})
     message = make_message(text="#new existing")
@@ -356,7 +358,7 @@ async def test_handle_custom_finish_shows_alert_when_caption_is_too_long(monkeyp
     monkeypatch.setattr(tag_wizard, "validate_caption_length", lambda *args, **kwargs: False)
     monkeypatch.setattr(tag_wizard, "compose_caption", lambda *args, **kwargs: "x" * 1030)
     monkeypatch.setattr(tag_wizard, "strip_html_for_length", lambda text: text)
-    monkeypatch.setattr(tag_wizard.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
 
     await tag_wizard.handle_custom_finish(callback, AsyncMock(), state, db_user)
 
@@ -385,11 +387,11 @@ async def test_handle_custom_finish_updates_tags_and_refreshes_preview(monkeypat
     monkeypatch.setattr(tag_wizard, "_load_presets", AsyncMock(return_value=(sections, grouped)))
     monkeypatch.setattr(tag_wizard, "get_submission_with_user", AsyncMock(side_effect=[sub, sub]))
     monkeypatch.setattr(tag_wizard, "update_submission_tags", update_tags)
-    monkeypatch.setattr(tag_wizard.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(tag_wizard.topic_notifications, "notify_tags_changed", AsyncMock())
     monkeypatch.setattr(tag_wizard.topics, "update_submission_card", AsyncMock())
     monkeypatch.setattr(tag_wizard.topics, "request_topic_title_sync", AsyncMock())
-    monkeypatch.setattr(moderator_helpers, "_send_submission_view", send_view)
+    monkeypatch.setattr(moderator_view, "render_submission_view", send_view)
 
     await tag_wizard.handle_custom_finish(callback, session, state, db_user)
 
@@ -424,11 +426,11 @@ async def test_handle_custom_finish_unchanged_tags_skip_notification(monkeypatch
     monkeypatch.setattr(tag_wizard, "_load_presets", AsyncMock(return_value=(sections, grouped)))
     monkeypatch.setattr(tag_wizard, "get_submission_with_user", AsyncMock(side_effect=[sub, sub]))
     monkeypatch.setattr(tag_wizard, "update_submission_tags", update_tags)
-    monkeypatch.setattr(tag_wizard.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(tag_wizard.topic_notifications, "notify_tags_changed", notify)
     monkeypatch.setattr(tag_wizard.topics, "update_submission_card", update_card)
     monkeypatch.setattr(tag_wizard.topics, "request_topic_title_sync", title_sync)
-    monkeypatch.setattr(moderator_helpers, "_send_submission_view", send_view)
+    monkeypatch.setattr(moderator_view, "render_submission_view", send_view)
 
     await tag_wizard.handle_custom_finish(callback, session, state, db_user)
 
@@ -451,7 +453,7 @@ async def test_handle_toggle_preset_resolves_preset_by_id(monkeypatch) -> None:
     callback = make_callback(message=make_message())
     session = AsyncMock()
 
-    monkeypatch.setattr(tag_wizard, "_extend_lock_from_state", AsyncMock(return_value=True))
+    monkeypatch.setattr(moderator_helpers, "_extend_submission_lock_from_state", AsyncMock(return_value=True))
     monkeypatch.setattr(tag_wizard, "_load_presets", AsyncMock(return_value=(sections, grouped)))
     monkeypatch.setattr(tag_wizard, "_render_wizard_message", AsyncMock())
 
@@ -475,7 +477,7 @@ async def test_handle_toggle_preset_missing_preset_repaints_keyboard(monkeypatch
     callback = make_callback(message=make_message())
     render = AsyncMock()
 
-    monkeypatch.setattr(tag_wizard, "_extend_lock_from_state", AsyncMock(return_value=True))
+    monkeypatch.setattr(moderator_helpers, "_extend_submission_lock_from_state", AsyncMock(return_value=True))
     monkeypatch.setattr(tag_wizard, "_load_presets", AsyncMock(return_value=(sections, grouped)))
     monkeypatch.setattr(tag_wizard, "_render_wizard_message", render)
 
@@ -492,7 +494,7 @@ async def test_handle_toggle_preset_rejects_non_numeric_value(monkeypatch) -> No
     state = FakeState({"sub_id": 5})
     callback = make_callback(message=make_message())
 
-    monkeypatch.setattr(tag_wizard, "_extend_lock_from_state", AsyncMock(return_value=True))
+    monkeypatch.setattr(moderator_helpers, "_extend_submission_lock_from_state", AsyncMock(return_value=True))
 
     cb_data = TagWizardCB(action="toggle", value="category|MineShieldArt")
     await tag_wizard.handle_toggle_preset(callback, cb_data, AsyncMock(), state, make_user())
@@ -531,8 +533,8 @@ async def test_handle_toggle_preset_lock_lost_clears_fsm(monkeypatch) -> None:
     db_user = make_user()
 
     monkeypatch.setattr(
-        tag_wizard,
-        "_extend_lock_from_state",
+        moderator_helpers,
+        "_extend_submission_lock_from_state",
         AsyncMock(return_value=False),
     )
 
@@ -552,8 +554,8 @@ async def test_handle_custom_tags_text_lock_lost_clears_fsm(monkeypatch) -> None
     db_user = make_user()
 
     monkeypatch.setattr(
-        tag_wizard,
-        "_extend_lock_from_state",
+        moderator_helpers,
+        "_extend_submission_lock_from_state",
         AsyncMock(return_value=False),
     )
 
@@ -609,7 +611,7 @@ async def test_handle_remove_custom_tag_drops_tag_and_rerenders(monkeypatch) -> 
     from keyboards.tags import custom_tag_token
 
     render = AsyncMock()
-    monkeypatch.setattr(tag_wizard, "_extend_lock_from_state", AsyncMock(return_value=True))
+    monkeypatch.setattr(moderator_helpers, "_extend_submission_lock_from_state", AsyncMock(return_value=True))
     monkeypatch.setattr(tag_wizard, "_render_wizard_message", render)
 
     state = FakeState({"sub_id": 5, "wizard_custom": ["Keep", "Drop"]})
@@ -629,7 +631,7 @@ async def test_handle_remove_custom_tag_stale_button_only_rerenders(monkeypatch)
     from keyboards.tags import custom_tag_token
 
     render = AsyncMock()
-    monkeypatch.setattr(tag_wizard, "_extend_lock_from_state", AsyncMock(return_value=True))
+    monkeypatch.setattr(moderator_helpers, "_extend_submission_lock_from_state", AsyncMock(return_value=True))
     monkeypatch.setattr(tag_wizard, "_render_wizard_message", render)
 
     state = FakeState({"sub_id": 5, "wizard_custom": ["Keep"]})
@@ -646,7 +648,7 @@ async def test_handle_remove_custom_tag_stale_button_only_rerenders(monkeypatch)
 async def test_handle_remove_custom_tag_lock_lost_clears_fsm(monkeypatch) -> None:
     from keyboards.callbacks import TagWizardCB
 
-    monkeypatch.setattr(tag_wizard, "_extend_lock_from_state", AsyncMock(return_value=False))
+    monkeypatch.setattr(moderator_helpers, "_extend_submission_lock_from_state", AsyncMock(return_value=False))
 
     state = FakeState({"sub_id": 5, "wizard_custom": ["Keep"]})
     callback = make_callback(message=make_message())

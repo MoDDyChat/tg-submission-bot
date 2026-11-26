@@ -34,7 +34,12 @@ from states.moderator import ModeratorReview
 from db.session import session_factory
 from utils.formatting import build_publication_confirm
 
-from ._helpers import _delete_tracked_messages, _return_to_viewing_post
+from ._helpers import (
+    _delete_tracked_messages,
+    _ensure_submission_lock,
+    _extend_submission_lock_from_state,
+    _return_to_viewing_post,
+)
 
 logger = get_logger(__name__)
 
@@ -74,13 +79,10 @@ async def handle_publish_now_start(
         return
 
     # Extend lock to keep session alive
-    still_mine = await edit_lock.extend_lock(
-        session, "submission", str(callback_data.sub_id), db_user.id,
-        ttl_seconds=config.edit_lock_ttl_seconds,
-    )
-    if not still_mine:
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(
+        callback, session, state, db_user.id,
+        sub_id=callback_data.sub_id, alert=True,
+    ):
         return
 
     data = await state.get_data()
@@ -130,13 +132,10 @@ async def handle_publish_now_confirm(
         return
 
     # Extend lock before publishing
-    still_mine = await edit_lock.extend_lock(
-        session, "submission", str(sub_id), db_user.id,
-        ttl_seconds=config.edit_lock_ttl_seconds,
-    )
-    if not still_mine:
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(
+        callback, session, state, db_user.id,
+        sub_id=sub_id, alert=True,
+    ):
         return
 
     # Claim the post atomically before creating the publication: of two
@@ -233,10 +232,7 @@ async def handle_publish_now_cancel(
 
     data = await state.get_data()
     sub_id = data.get("sub_id")
-    if sub_id:
-        await edit_lock.extend_lock(
-            session, "submission", str(sub_id), db_user.id,
-            ttl_seconds=config.edit_lock_ttl_seconds,
-        )
+    # Best effort: cancelling only refreshes the TTL while the lock is still ours
+    await _extend_submission_lock_from_state(session, state, db_user.id)
     await _return_to_viewing_post(state, sub_id, data)
     await callback.answer("Отменено.")

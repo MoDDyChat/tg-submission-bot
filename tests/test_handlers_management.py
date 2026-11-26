@@ -4,13 +4,21 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import core.messages as msg
 from aiogram.types import CallbackQuery, Chat, Message, User as TgUser
 from handlers.moderator import management
-from keyboards.callbacks import ManagementCB, UnbanCB
-from tests.helpers import FakeSessionFactory, FakeState, make_bot, make_callback, make_user
+from keyboards.callbacks import ManagementCB, TagPresetCB, UnbanCB
+from tests.helpers import (
+    FakeSessionFactory,
+    FakeState,
+    make_bot,
+    make_callback,
+    make_message,
+    make_user,
+)
 
 
 # ── handle_presets_menu — lock acquisition ────────────────────────────
@@ -137,7 +145,7 @@ async def test_handle_recover_recover_called_once_and_notifies_admins_once(monke
     assert call.args[1] is not session
     assert call.kwargs["actor"] is db_user
     assert call.kwargs["action_text"] == msg.ADMIN_NOTIFY_RECOVER_USED.format(
-        actor=management.admin_notifications.actor_display(db_user)
+        actor=management.user_mention(db_user)
     )
 
 
@@ -382,3 +390,200 @@ async def test_handle_close_management_releases_moderators_lock(monkeypatch) -> 
     assert ("management", "moderators", 202) in calls
     assert state.cleared is True
     callback.answer.assert_awaited()
+
+
+# ── admin notification action_text renders the actor via user_mention ─
+
+def _preset_section() -> SimpleNamespace:
+    return SimpleNamespace(key="art", label="Раздел")
+
+
+def _preset() -> SimpleNamespace:
+    return SimpleNamespace(id=5, preset_type="art", label="Метка", tag="tag")
+
+
+def _patch_preset_flow(monkeypatch, *, section, preset=None) -> AsyncMock:
+    """Silence the preset CRUD plumbing and capture admin notifications."""
+    monkeypatch.setattr(management, "_guard_management_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(management, "_delete_user_message", AsyncMock())
+    monkeypatch.setattr(management, "get_tag_preset_section", AsyncMock(return_value=section))
+    monkeypatch.setattr(
+        management, "get_tag_preset_section_by_label", AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(management, "get_tag_preset", AsyncMock(return_value=preset))
+    monkeypatch.setattr(management, "_validate_preset_values", AsyncMock(return_value=None))
+    monkeypatch.setattr(management, "_render_preset_sections", AsyncMock())
+    monkeypatch.setattr(management, "_render_preset_list", AsyncMock())
+    monkeypatch.setattr(management, "_render_preset_item", AsyncMock())
+    notify = AsyncMock()
+    monkeypatch.setattr(management.admin_notifications, "notify_admins", notify)
+    return notify
+
+
+async def test_add_section_notification_escapes_actor_full_name(monkeypatch) -> None:
+    """Actor without username is rendered from the escaped full_name."""
+    session = AsyncMock()
+    db_user = make_user(user_id=2, telegram_id=202, username=None, full_name="<Mod>")
+    section = _preset_section()
+    notify = _patch_preset_flow(monkeypatch, section=None)
+    monkeypatch.setattr(
+        management, "create_tag_preset_section", AsyncMock(return_value=section),
+    )
+
+    await management.handle_add_section_label_input(
+        make_message(text="Раздел"), session, FakeState(), db_user,
+    )
+
+    notify.assert_awaited_once()
+    assert notify.call_args.kwargs["actor"] is db_user
+    assert notify.call_args.kwargs["action_text"] == msg.ADMIN_NOTIFY_SECTION_CREATED.format(
+        actor="&lt;Mod&gt;", label="Раздел",
+    )
+
+
+async def test_edit_section_notification_uses_actor_mention(monkeypatch) -> None:
+    session = AsyncMock()
+    db_user = make_user(user_id=2, telegram_id=202, username="mod")
+    notify = _patch_preset_flow(monkeypatch, section=_preset_section())
+    monkeypatch.setattr(management, "update_tag_preset_section", AsyncMock())
+
+    await management.handle_edit_section_label_input(
+        make_message(text="Новый раздел"),
+        session,
+        FakeState({"management_preset_type": "art"}),
+        db_user,
+    )
+
+    notify.assert_awaited_once()
+    assert notify.call_args.kwargs["action_text"] == msg.ADMIN_NOTIFY_SECTION_UPDATED.format(
+        actor="@mod", label="Новый раздел",
+    )
+
+
+async def test_delete_section_notification_uses_actor_mention(monkeypatch) -> None:
+    session = AsyncMock()
+    db_user = make_user(user_id=2, telegram_id=202, username="mod")
+    notify = _patch_preset_flow(monkeypatch, section=_preset_section())
+    monkeypatch.setattr(management, "delete_tag_preset_section", AsyncMock())
+
+    await management.handle_delete_section_confirm(
+        make_callback(),
+        TagPresetCB(action="delete_section_confirm", preset_type="art"),
+        session,
+        FakeState(),
+        db_user,
+    )
+
+    notify.assert_awaited_once()
+    assert notify.call_args.kwargs["action_text"] == msg.ADMIN_NOTIFY_SECTION_DELETED.format(
+        actor="@mod", label="Раздел",
+    )
+
+
+async def test_add_preset_notification_uses_actor_mention(monkeypatch) -> None:
+    session = AsyncMock()
+    db_user = make_user(user_id=2, telegram_id=202, username="mod")
+    notify = _patch_preset_flow(monkeypatch, section=_preset_section(), preset=_preset())
+    monkeypatch.setattr(management, "create_tag_preset", AsyncMock(return_value=_preset()))
+
+    await management.handle_add_preset_label_input(
+        make_message(text="Метка | #tag"),
+        session,
+        FakeState({"management_preset_type": "art"}),
+        db_user,
+    )
+
+    notify.assert_awaited_once()
+    assert notify.call_args.kwargs["action_text"] == msg.ADMIN_NOTIFY_PRESET_CREATED.format(
+        actor="@mod", label="Метка", tag="tag", section="Раздел",
+    )
+
+
+async def test_edit_preset_label_notification_uses_actor_mention(monkeypatch) -> None:
+    session = AsyncMock()
+    db_user = make_user(user_id=2, telegram_id=202, username="mod")
+    notify = _patch_preset_flow(
+        monkeypatch, section=_preset_section(), preset=_preset(),
+    )
+    monkeypatch.setattr(management, "update_tag_preset", AsyncMock())
+
+    await management.handle_edit_label_input(
+        make_message(text="Новая метка"),
+        session,
+        FakeState({"management_preset_type": "art", "management_preset_id": 5}),
+        db_user,
+    )
+
+    notify.assert_awaited_once()
+    assert notify.call_args.kwargs["action_text"] == msg.ADMIN_NOTIFY_PRESET_UPDATED.format(
+        actor="@mod", label="Новая метка", tag="tag", section="Раздел",
+    )
+
+
+async def test_edit_preset_tag_notification_uses_actor_mention(monkeypatch) -> None:
+    session = AsyncMock()
+    db_user = make_user(user_id=2, telegram_id=202, username="mod")
+    notify = _patch_preset_flow(
+        monkeypatch, section=_preset_section(), preset=_preset(),
+    )
+    monkeypatch.setattr(management, "update_tag_preset", AsyncMock())
+
+    await management.handle_edit_tag_input(
+        make_message(text="#newtag"),
+        session,
+        FakeState({"management_preset_type": "art", "management_preset_id": 5}),
+        db_user,
+    )
+
+    notify.assert_awaited_once()
+    assert notify.call_args.kwargs["action_text"] == msg.ADMIN_NOTIFY_PRESET_UPDATED.format(
+        actor="@mod", label="Метка", tag="newtag", section="Раздел",
+    )
+
+
+async def test_delete_preset_notification_uses_actor_mention(monkeypatch) -> None:
+    session = AsyncMock()
+    db_user = make_user(user_id=2, telegram_id=202, username="mod")
+    notify = _patch_preset_flow(
+        monkeypatch, section=_preset_section(), preset=_preset(),
+    )
+    monkeypatch.setattr(management, "delete_tag_preset", AsyncMock())
+
+    await management.handle_delete_confirm(
+        make_callback(),
+        TagPresetCB(action="delete_confirm", preset_type="art", preset_id=5),
+        session,
+        FakeState(),
+        db_user,
+    )
+
+    notify.assert_awaited_once()
+    assert notify.call_args.kwargs["action_text"] == msg.ADMIN_NOTIFY_PRESET_DELETED.format(
+        actor="@mod", label="Метка", tag="tag", section="Раздел",
+    )
+
+
+async def test_unban_select_notification_uses_actor_mention(monkeypatch) -> None:
+    session = AsyncMock()
+    state = FakeState()
+    db_user = make_user(user_id=2, telegram_id=202, username="mod")
+    target = make_user(user_id=9, telegram_id=909, username="target")
+    notify = AsyncMock()
+
+    monkeypatch.setattr(management, "_guard_management_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(management, "get_user_by_id", AsyncMock(return_value=target))
+    monkeypatch.setattr(management, "unban_user", AsyncMock(return_value=True))
+    monkeypatch.setattr(management.admin_notifications, "notify_admins", notify)
+    monkeypatch.setattr(management, "request_author_card", AsyncMock())
+    monkeypatch.setattr(management.topic_notifications, "notify_unbanned", AsyncMock())
+    monkeypatch.setattr(management.topics, "request_topic_title_sync", AsyncMock())
+    monkeypatch.setattr(management, "_render_banned_users", AsyncMock())
+
+    await management.handle_unban_select(
+        make_callback(), UnbanCB(user_id=9), session, state, db_user,
+    )
+
+    notify.assert_awaited_once()
+    assert notify.call_args.kwargs["action_text"] == msg.ADMIN_NOTIFY_USER_UNBANNED.format(
+        actor="@mod", user="@target",
+    )

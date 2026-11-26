@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import core.messages as msg
 from handlers.moderator import publish_now, schedule, view
+from services import edit_lock
 from services.schedule_occupancy import DayOccupancy
 from keyboards.callbacks import SubmissionCB, TimeCB
 from tests.helpers import FakeState, make_callback, make_message, make_sent_message, make_submission, make_user
@@ -115,7 +116,7 @@ def test_build_publication_confirm_keeps_short_caption_inline() -> None:
 
 def _patch_schedule(monkeypatch, sub) -> None:
     monkeypatch.setattr(schedule, "get_submission_with_user", AsyncMock(return_value=sub))
-    monkeypatch.setattr(schedule, "_extend_submission_lock_from_state", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
 
 
 async def test_schedule_confirm_sends_long_caption_as_separate_message(monkeypatch) -> None:

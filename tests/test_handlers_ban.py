@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import core.messages as msg
 from core.exceptions import CannotBanModeratorError
 from handlers.moderator import ban
+from services import edit_lock
 from states.moderator import ModeratorReview
 from tests.helpers import FakeState, make_callback, make_message, make_submission, make_user
 
@@ -83,19 +84,24 @@ async def test_ban_reason_bans_user_and_notifies(monkeypatch) -> None:
     sub = make_submission(sub_id=5, status="pending")
     ban_user_mock = AsyncMock()
     send_view = AsyncMock(return_value=True)
+    notify = AsyncMock()
 
-    monkeypatch.setattr(ban.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(ban, "ban_user", ban_user_mock)
-    monkeypatch.setattr(ban.admin_notifications, "notify_admins", AsyncMock())
+    monkeypatch.setattr(ban.admin_notifications, "notify_admins", notify)
     monkeypatch.setattr(ban, "get_submission_with_user", AsyncMock(return_value=sub))
     monkeypatch.setattr(ban.topic_notifications, "notify_banned", AsyncMock())
     monkeypatch.setattr(ban.topics, "request_topic_title_sync", AsyncMock())
-    monkeypatch.setattr(ban, "_send_submission_view", send_view)
+    monkeypatch.setattr(ban, "render_submission_view", send_view)
 
     await ban.handle_ban_reason(message, session, state, db_user)
 
     ban_user_mock.assert_awaited_once_with(session, 9, "Spam")
     send_view.assert_awaited_once()
+    notify.assert_awaited_once()
+    assert notify.call_args.kwargs["action_text"] == msg.ADMIN_NOTIFY_USER_BANNED.format(
+        actor="@artist", user="@artist", reason="Spam",
+    )
 
 
 async def test_ban_reason_rejects_moderator_target(monkeypatch) -> None:
@@ -109,7 +115,7 @@ async def test_ban_reason_rejects_moderator_target(monkeypatch) -> None:
     moderator.is_moderator = True
     sub = make_submission(sub_id=5, user=moderator, status="pending")
 
-    monkeypatch.setattr(ban.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(ban, "ban_user", ban_user_mock)
     monkeypatch.setattr(ban, "get_submission_with_user", AsyncMock(return_value=sub))
 
@@ -128,7 +134,7 @@ async def test_ban_reason_handles_concurrent_grant_race(monkeypatch) -> None:
     message = make_message(text="Spam")
 
     sub = make_submission(sub_id=5, status="pending")
-    monkeypatch.setattr(ban.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(
         ban, "ban_user", AsyncMock(side_effect=CannotBanModeratorError()),
     )
@@ -151,7 +157,7 @@ async def test_ban_reason_skips_repeat_when_already_banned(monkeypatch) -> None:
     message = make_message(text="Spam")
 
     sub = make_submission(sub_id=5, status="pending")
-    monkeypatch.setattr(ban.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(ban, "ban_user", AsyncMock(return_value=False))
     monkeypatch.setattr(ban, "get_submission_with_user", AsyncMock(return_value=sub))
     notify = AsyncMock()
@@ -175,7 +181,7 @@ async def test_ban_reason_aborts_on_lock_lost(monkeypatch) -> None:
     message = make_message(text="Reason")
     ban_user_mock = AsyncMock()
 
-    monkeypatch.setattr(ban.edit_lock, "extend_lock", AsyncMock(return_value=False))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=False))
     monkeypatch.setattr(ban, "ban_user", ban_user_mock)
 
     await ban.handle_ban_reason(message, session, state, db_user)
@@ -198,5 +204,5 @@ async def test_ban_reason_works_without_sub_id(monkeypatch) -> None:
     await ban.handle_ban_reason(message, session, state, db_user)
 
     ban_user_mock.assert_awaited_once()
-    # No _send_submission_view call, state cleared
+    # No render_submission_view call, state cleared
     assert state.cleared is True

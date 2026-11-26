@@ -61,7 +61,7 @@ tg-submission-bot/
     │   └── topic_status_config.py  # Topic status priority/emoji configuration
     │
     ├── db/
-    │   ├── models.py          # SQLAlchemy ORM: User, Submission, SubmissionMedia, Publication, TagPresetSection, TagPresetEntry, Message
+    │   ├── models.py          # SQLAlchemy ORM: User, Submission, SubmissionMedia, Publication, TagPresetSection, TagPresetEntry, Message; TERMINAL_STATUSES — единственный список терминальных статусов
     │   ├── session.py         # module-level engine + session_factory, check_db_connection(), run_migrations(), shutdown_db()
     │   ├── queries/                # CRUD operations package (SQLAlchemy async)
     │   │   ├── __init__.py         # Re-exports public functions
@@ -78,7 +78,7 @@ tg-submission-bot/
     │   ├── viewer.py          # Receiving media and text posts, media groups (with asyncio.Lock), post cancellation; warning about extra captions in an album
     │   ├── moderator/         # Moderator package (refactored from the monolithic moderator.py)
     │   │   ├── __init__.py    # router + include sub-routers + /cancel
-    │   │   ├── _helpers.py    # _delete_tracked_messages(), _send_submission_view(), TERMINAL_STATUSES
+    │   │   ├── _helpers.py    # _delete_tracked_messages(), _ensure_submission_lock(), _extend_submission_lock_from_state(), edit_or_send_tracked(); реэкспорт TERMINAL_STATUSES
     │   │   ├── management.py  # Moderator home screen + global management menu + CRUD for preset sections/entries
     │   │   ├── author_card.py # Author card actions (note, ban/unban, contact) + /user lookup
     │   │   ├── recover.py     # Card recovery logic for the Recover button
@@ -119,8 +119,9 @@ tg-submission-bot/
     │   ├── edit_lock.py          # Optimistic edit locks: acquire/extend/release/force_release + cleanup
     │   ├── admin_notifications.py # Sends DM notifications to all is_admin users on preset/section CRUD
     │   ├── topic_notifications.py # In-topic notifications (published, rejected, message from mod); flood/network errors re-sent from a background task (≤4 attempts, ≤120 s)
-    │   ├── media_append.py       # Album buffering for media append
-    │   ├── submission_intake.py  # Viewer media-group buffering on initial submission
+    │   ├── media_append.py       # Медиа-менеджер: append_albums (AlbumBuffer) + per-submission write locks
+    │   ├── submission_intake.py  # Приём постов зрителя: intake_albums (AlbumBuffer), submit_single_media/submit_text
+    │   ├── album_buffer.py       # AlbumBuffer — общий буфер медиагрупп (словари, per-group lock, TTL, ожидание, сортировка)
     │   ├── author_card.py        # Pinned author card — the opening message of their forum topic; coalesced render job + reconcile self-heal
     │   └── dashboard.py          # Pinned General-topic message: stats + legend + commands; own coalesced render job
     │
@@ -128,7 +129,7 @@ tg-submission-bot/
     │   └── is_moderator.py    # IsModerator: passes when db_user.is_moderator (DB flag)
     │
     └── utils/
-        ├── media.py           # extract_media_info() — file_id/type from Message
+        ├── media.py           # MEDIA_TYPES (media_type → InputMedia-класс + метод Bot), input_media_class()/send_method_name()/answer_method_name(), extract_media_info(), validate_media_group_composition()
         ├── formatting.py      # HTML formatting for previews, summaries, moderator channel text; STATUS_MAP; get_html_caption()/get_html_text() — converting entities → HTML on save
         ├── tags.py            # format_tags_line(), compose_caption(), validate_caption_length() (1024 for media, 4096 for text-only; counts plain text after stripping HTML)
         ├── diffs.py           # Caption diff rendering for notifications
@@ -182,6 +183,31 @@ dp.include_routers(
 **Order matters:**
 - `moderator` **first** — its `/start` (moderator home screen or `review_*` deep link) and `/cancel` (clearing the preview/management message) are handled before the generic commands in `common`; non-moderator messages pass through thanks to the `IsModerator()` filter on the router
 - `contact` before `viewer` — a viewer's replies to a moderator's message don't create new submissions and don't land in the viewer handler as regular text submissions
+
+---
+
+## Общие хелперы и единые источники
+
+Повторяющиеся куски хендлеров живут ровно в одном месте — копию в новом коде не заводим. Все различия между местами вызова выражаются параметрами, а не отдельными реализациями.
+
+| Что | Где | Кто использует |
+|---|---|---|
+| `TERMINAL_STATUSES` — `frozenset({"published", "rejected", "cancelled"})` | `db/models.py` | `handlers/moderator/_helpers.py` (реэкспорт для хендлеров), `recover.py`, `tag_wizard.py`, `view.py`, `media.py`, `db/queries/submissions.py`, `db/queries/topics.py`, `services/topics.py`, `services/media_append.py`, `keyboards/moderator.py` |
+| `_ensure_submission_lock(...)` и `_extend_submission_lock_from_state(...)` | `handlers/moderator/_helpers.py` | все обработчики поста: `edit.py`, `reject.py`, `ban.py`, `publish_now.py`, `media.py`, `schedule.py`, `tag_wizard.py` |
+| `edit_or_send_tracked(...)` | `handlers/moderator/_helpers.py` | `management.py` (`management_message_id`), `tag_wizard.py` (`wizard_message_id`) |
+| `MEDIA_TYPES` + `input_media_class()` / `send_method_name()` / `answer_method_name()` | `utils/media.py` | `services/publisher.py`, `services/topics.py`, `handlers/moderator/view.py` |
+| `AlbumBuffer` | `services/album_buffer.py` | `services/submission_intake.py` (`intake_albums`), `services/media_append.py` (`append_albums`) |
+| `render_submission_view()` | `handlers/moderator/view.py` | все хендлеры напрямую; псевдонима `_send_submission_view` больше нет |
+
+**`_ensure_submission_lock(event, session, state, moderator_id, *, sub_id=None, alert, delete_tracked=False, delete_event_message=False)`** — продлевает лок поста (`sub_id`, а при `None` — взятый из FSM) и возвращает `True`, пока лок наш. При потере лока: опционально удалить отслеживаемые сообщения, очистить FSM, опционально удалить сообщение самого события, затем ответить `MODERATOR_LOCK_LOST` — алертом (`alert=True`, колбэки) или обычным сообщением (`alert=False`, текстовые хендлеры). Стиль ответа — флаг, а не `isinstance`: так одинаково ведут себя и `Message`, и `CallbackQuery`, и тестовые двойники. Для `CallbackQuery` чат для очистки берётся из `event.message.chat`, потому что у самого колбэка `chat` нет.
+
+**`edit_or_send_tracked(bot, chat_id, state, text, reply_markup, *, state_key, message_id=None, warning)`** — правит уже показанное сообщение, а если его нет (нет id, `message to edit not found`) — шлёт новое. `message is not modified` считается успехом и оставляет текущее сообщение. Фактически показанный id пишется обратно в `state_key`, поэтому следующий рендер и очистка отслеживаемых сообщений работают с ним. `warning` — `%s`-шаблон лога для остальных `TelegramBadRequest`.
+
+**`AlbumBuffer`** — один параметризуемый буфер медиагрупп вместо двух наборов словарей. `add(message, on_first)` кладёт сообщение в группу и вызывает `on_first(group_id)` один раз на группу (там создаётся задача-финализатор); `drop_stale()` убирает группы старше `ttl` (300 с); `take(group_id)` забирает группу и возвращает сообщения, отсортированные по `message_id`; `clear()` — для тестов и graceful shutdown. `wait` (2 с) — сколько ждать досылки альбома. Ожидание, TTL и per-group `asyncio.Lock` — внутри буфера; сам финализатор передаётся снаружи, поэтому `submission_intake` и `media_append` используют один класс, но остаются разными пайплайнами. `wait_for_pending_groups()` (`services/submission_intake.py`, вызывается из `core/bot.py` при остановке) и сброс состояния в тестах (`reset_intake_albums()` / `reset_append_albums()`) продолжают работать; старые имена `reset_media_group_buffers` / `reset_append_buffers` резолвятся в них через модульный `__getattr__`, чтобы общая фикстура не зависела от переименования.
+
+Точечные общие куски рядом: `_finish_reject()` (`handlers/moderator/reject.py`) — атомарный reject со всеми побочными эффектами, общий для путей «с причиной» и «тихого» отказа; `_banned_reply()` (`handlers/viewer.py`) — один ответ забаненному зрителю для текста, одиночного медиа и альбома. Обёртки `admin_notifications.actor_display()` больше нет — везде прямой `utils.formatting.user_mention()`.
+
+`_helpers.py` не импортирует `view.py` (и наоборот): `render_submission_view` берётся из `handlers.moderator.view`, а `TERMINAL_STATUSES` — из `db.models`, так что циклический импорт между ними невозможен.
 
 ---
 

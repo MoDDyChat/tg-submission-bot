@@ -1,7 +1,7 @@
 import core.messages as msg
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from db.models import TagPresetEntry
+from db.models import TERMINAL_STATUSES, TagPresetEntry
 from db.models import TagPresetSection
 from db.models import User
 from keyboards.callbacks import (
@@ -461,15 +461,13 @@ def topic_submission_card_kb(
     - If status is terminal: no buttons.
     - Otherwise: deep-link 'Edit' button.
     """
-    terminal_statuses = {"published", "rejected", "cancelled"}
-
     if locked_by is not None:
         lock_label = f"✏️ Редактирует @{locked_by}" if locked_by else "✏️ Редактируется модератором"
         return InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text=lock_label, callback_data="noop"),
         ]])
 
-    if status in terminal_statuses:
+    if status in TERMINAL_STATUSES:
         return InlineKeyboardMarkup(inline_keyboard=[])
 
     edit_url = f"https://t.me/{bot_username}?start=review_{sub_id}" if bot_username else "https://t.me/"

@@ -22,10 +22,8 @@ from services import topic_notifications, topics
 from services.author_card import request_author_card
 from services.dashboard import request_dashboard
 from services.submission_intake import (
-    _media_group_buffers,
-    _media_group_timestamps,
-    _MEDIA_GROUP_WAIT,
     buffer_media_group_message,
+    intake_albums,
     submit_single_media,
     submit_text,
 )
@@ -34,6 +32,23 @@ from services.topics_queue import request_queue_render
 logger = get_logger(__name__)
 
 router = Router()
+
+
+async def _banned_reply(message: Message, db_user: User) -> None:
+    """Tell a banned viewer that their submission is not accepted."""
+    await message.answer(
+        msg.YOU_ARE_BANNED.format(
+            reason=html.escape(db_user.ban_reason or "Не указана")
+        ),
+        parse_mode="HTML",
+    )
+
+
+async def _drop_banned_group(group_id: str) -> None:
+    """Forget a banned viewer's album once it stops arriving."""
+    await asyncio.sleep(intake_albums.wait + 1)
+    intake_albums.messages.pop(group_id, None)
+    intake_albums.timestamps.pop(group_id, None)
 
 
 @router.message(F.media_group_id, F.photo | F.video | F.animation | F.document, ~IsModerator())
@@ -45,20 +60,11 @@ async def handle_media_group(
     """Collect media group messages into a buffer."""
     if db_user.is_banned:
         group_id = message.media_group_id
-        if group_id not in _media_group_buffers:
-            _media_group_buffers[group_id] = []
-            _media_group_timestamps[group_id] = time.monotonic()
-            await message.answer(
-                msg.YOU_ARE_BANNED.format(
-                    reason=html.escape(db_user.ban_reason or "Не указана")
-                ),
-                parse_mode="HTML",
-            )
-            async def _cleanup(gid: str = group_id) -> None:
-                await asyncio.sleep(_MEDIA_GROUP_WAIT + 1)
-                _media_group_buffers.pop(gid, None)
-                _media_group_timestamps.pop(gid, None)
-            asyncio.create_task(_cleanup())
+        if group_id not in intake_albums.messages:
+            intake_albums.messages[group_id] = []
+            intake_albums.timestamps[group_id] = time.monotonic()
+            await _banned_reply(message, db_user)
+            asyncio.create_task(_drop_banned_group(group_id))
         return
 
     await buffer_media_group_message(message, db_user)
@@ -72,12 +78,7 @@ async def handle_single_media(
 ) -> None:
     """Handle a single media message (not part of a media group)."""
     if db_user.is_banned:
-        await message.answer(
-            msg.YOU_ARE_BANNED.format(
-                reason=html.escape(db_user.ban_reason or "Не указана")
-            ),
-            parse_mode="HTML",
-        )
+        await _banned_reply(message, db_user)
         return
 
     await submit_single_media(message, session, db_user)
@@ -91,12 +92,7 @@ async def handle_text_submission(
 ) -> None:
     """Handle text-only submission (no media attachment)."""
     if db_user.is_banned:
-        await message.answer(
-            msg.YOU_ARE_BANNED.format(
-                reason=html.escape(db_user.ban_reason or "Не указана")
-            ),
-            parse_mode="HTML",
-        )
+        await _banned_reply(message, db_user)
         return
 
     await submit_text(message, session, db_user)

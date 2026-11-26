@@ -6,9 +6,8 @@ from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import core.messages as msg
-from core.config import config
 from core.logging import get_logger
-from db.models import User
+from db.models import Submission, User
 from db.queries import get_submission_with_user, transition_submission_status
 from filters.not_command import NotCommand
 from keyboards.callbacks import SubmissionCB
@@ -21,11 +20,75 @@ from services.topics_queue import render_schedule as _render_schedule
 from states.moderator import ModeratorReview
 from utils.html_entities import get_html_text
 
-from ._helpers import TERMINAL_STATUSES, _delete_tracked_messages, _drop_pending_publication
+from ._helpers import (
+    TERMINAL_STATUSES,
+    _delete_tracked_messages,
+    _drop_pending_publication,
+    _ensure_submission_lock,
+)
 
 logger = get_logger(__name__)
 
 router = Router()
+
+
+async def _finish_reject(
+    bot,
+    session: AsyncSession,
+    sub: Submission,
+    sub_id: int,
+    db_user: User,
+    *,
+    reason_html: str | None,
+    reason_text: str | None = None,
+) -> bool:
+    """Atomic reject of *sub* plus every side effect shared by both reject paths.
+
+    Returns False when a concurrent transition already moved the row out of
+    ``{pending, scheduled}``; nothing is committed or notified then, and each
+    caller answers «недоступно» on its own — the reason path replies in the
+    chat and clears the FSM, the silent path shows an alert and keeps it.
+
+    ``reason_html`` is ``None`` for a silent reject; ``reason_text`` is the raw
+    moderator input, kept only for the human-readable log line.
+    """
+    # The guarded row update decides the winner of a double click; run it
+    # before dropping the publication so the loser never deletes a row that
+    # belongs to the winner's terminal transition.
+    won = await transition_submission_status(
+        session, sub_id, "rejected", expected={"pending", "scheduled"},
+    )
+    if not won:
+        return False
+
+    # A scheduled post can be rejected straight from the card — drop its
+    # publication so no orphan job/row survives the terminal transition.
+    dropped_pub_id = await _drop_pending_publication(session, sub_id)
+
+    sub.status = "rejected"
+    await session.commit()
+    # Only now that the delete is durable — cancelling a job cannot be undone.
+    if dropped_pub_id is not None:
+        cancel_scheduled(dropped_pub_id)
+
+    await topic_notifications.notify_rejected(
+        bot, session, sub, db_user, reason=reason_html, silent=reason_html is None,
+    )
+    await topics.finalize_submission_card(bot, session, sub)
+    await topics.request_topic_title_sync(session, sub.user.id)
+    await edit_lock.release_lock(session, "submission", str(sub_id), db_user.id)
+
+    if reason_text is None:
+        logger.info("Пост #%d тихо отклонён.", sub_id)
+    else:
+        logger.info("Пост #%d отклонён. Причина: %s", sub_id, reason_text)
+
+    request_queue_render()
+    if dropped_pub_id is not None:
+        await _render_schedule(bot, session)
+    request_dashboard()
+    request_author_card(sub.user.id)
+    return True
 
 
 @router.callback_query(SubmissionCB.filter(F.action == "reject"))
@@ -42,13 +105,10 @@ async def handle_reject(
         return
 
     # Extend lock to keep session alive
-    still_mine = await edit_lock.extend_lock(
-        session, "submission", str(callback_data.sub_id), db_user.id,
-        ttl_seconds=config.edit_lock_ttl_seconds,
-    )
-    if not still_mine:
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(
+        callback, session, state, db_user.id,
+        sub_id=callback_data.sub_id, alert=True,
+    ):
         return
 
     await state.set_state(ModeratorReview.entering_reject_reason)
@@ -70,13 +130,10 @@ async def handle_reject_reason(
     sub_id = data["sub_id"]
 
     # Extend lock before finalising
-    still_mine = await edit_lock.extend_lock(
-        session, "submission", str(sub_id), db_user.id,
-        ttl_seconds=config.edit_lock_ttl_seconds,
-    )
-    if not still_mine:
-        await state.clear()
-        await message.answer(msg.MODERATOR_LOCK_LOST)
+    if not await _ensure_submission_lock(
+        message, session, state, db_user.id,
+        sub_id=sub_id, alert=False,
+    ):
         return
 
     sub = await get_submission_with_user(session, sub_id)
@@ -87,39 +144,13 @@ async def handle_reject_reason(
 
     reason_html = get_html_text(message)
 
-    # The guarded row update decides the winner of a double click; run it
-    # before dropping the publication so the loser never deletes a row that
-    # belongs to the winner's terminal transition.
-    won = await transition_submission_status(
-        session, sub_id, "rejected", expected={"pending", "scheduled"},
-    )
-    if not won:
+    if not await _finish_reject(
+        message.bot, session, sub, sub_id, db_user,
+        reason_html=reason_html, reason_text=message.text,
+    ):
         await message.answer(msg.SUBMISSION_NOT_AVAILABLE)
         await state.clear()
         return
-
-    # A scheduled post can be rejected straight from the card — drop its
-    # publication so no orphan job/row survives the terminal transition.
-    dropped_pub_id = await _drop_pending_publication(session, sub_id)
-
-    sub.status = "rejected"
-    await session.commit()
-    # Only now that the delete is durable — cancelling a job cannot be undone.
-    if dropped_pub_id is not None:
-        cancel_scheduled(dropped_pub_id)
-
-    await topic_notifications.notify_rejected(message.bot, session, sub, db_user, reason=reason_html, silent=False)
-    await topics.finalize_submission_card(message.bot, session, sub)
-    await topics.request_topic_title_sync(session, sub.user.id)
-    await edit_lock.release_lock(session, "submission", str(sub_id), db_user.id)
-
-    logger.info("Пост #%d отклонён. Причина: %s", sub_id, message.text)
-
-    request_queue_render()
-    if dropped_pub_id is not None:
-        await _render_schedule(message.bot, session)
-    request_dashboard()
-    request_author_card(sub.user.id)
 
     # Delete prompt, moderator's reason message, media and action buttons
     try:
@@ -162,45 +193,18 @@ async def handle_reject_silent(
         return
 
     # Extend lock before finalising
-    still_mine = await edit_lock.extend_lock(
-        session, "submission", str(sub_id), db_user.id,
-        ttl_seconds=config.edit_lock_ttl_seconds,
-    )
-    if not still_mine:
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(
+        callback, session, state, db_user.id,
+        sub_id=sub_id, alert=True,
+    ):
         return
 
-    # The guarded row update decides the winner of a double click; run it
-    # before dropping the publication so the loser never deletes a row that
-    # belongs to the winner's terminal transition.
-    won = await transition_submission_status(
-        session, sub_id, "rejected", expected={"pending", "scheduled"},
-    )
-    if not won:
+    if not await _finish_reject(
+        callback.bot, session, sub, sub_id, db_user,
+        reason_html=None,
+    ):
         await callback.answer(msg.SUBMISSION_NOT_AVAILABLE, show_alert=True)
         return
-
-    dropped_pub_id = await _drop_pending_publication(session, sub_id)
-
-    sub.status = "rejected"
-    await session.commit()
-    # Only now that the delete is durable — cancelling a job cannot be undone.
-    if dropped_pub_id is not None:
-        cancel_scheduled(dropped_pub_id)
-
-    await topic_notifications.notify_rejected(callback.bot, session, sub, db_user, reason=None, silent=True)
-    await topics.finalize_submission_card(callback.bot, session, sub)
-    await topics.request_topic_title_sync(session, sub.user.id)
-    await edit_lock.release_lock(session, "submission", str(sub_id), db_user.id)
-
-    logger.info("Пост #%d тихо отклонён.", sub_id)
-
-    request_queue_render()
-    if dropped_pub_id is not None:
-        await _render_schedule(callback.bot, session)
-    request_dashboard()
-    request_author_card(sub.user.id)
 
     data = await state.get_data()
     await _delete_tracked_messages(callback.bot, callback.message.chat.id, data)

@@ -1,23 +1,17 @@
 """Central submission view renderer for moderator handlers."""
 
 from aiogram.fsm.context import FSMContext
-from aiogram.types import (
-    InputMediaAnimation,
-    InputMediaDocument,
-    InputMediaPhoto,
-    InputMediaVideo,
-    Message,
-)
+from aiogram.types import Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import core.messages as msg
+from db.models import TERMINAL_STATUSES
 from db.queries import get_submission_with_user
 from keyboards.moderator import submission_actions_kb
 from states.moderator import ModeratorReview
 from utils.formatting import format_submission_preview
+from utils.media import answer_method_name, input_media_class
 from utils.tags import MAX_MEDIA_CAPTION, MAX_TEXT_CAPTION, strip_html_for_length
-
-from ._helpers import TERMINAL_STATUSES
 
 
 async def render_submission_view(
@@ -75,23 +69,12 @@ async def render_submission_view(
     if media_list:
         if len(media_list) == 1:
             m = media_list[0]
-            send_fn = {
-                "photo": message.answer_photo,
-                "video": message.answer_video,
-                "animation": message.answer_animation,
-                "document": message.answer_document,
-            }.get(m.media_type, message.answer_document)
+            send_fn = getattr(message, answer_method_name(m.media_type))
             sent = await send_fn(m.file_id, caption=caption, parse_mode="HTML")
             media_message_ids.append(sent.message_id)
         else:
-            media_map = {
-                "photo": InputMediaPhoto,
-                "video": InputMediaVideo,
-                "animation": InputMediaAnimation,
-                "document": InputMediaDocument,
-            }
             group = [
-                media_map.get(item.media_type, InputMediaDocument)(
+                input_media_class(item.media_type)(
                     media=item.file_id,
                     caption=caption if i == 0 else None,
                     parse_mode="HTML" if i == 0 else None,

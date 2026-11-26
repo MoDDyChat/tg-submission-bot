@@ -8,7 +8,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from core.logging import get_logger
-from db.models import Submission
+from db.models import Submission, TERMINAL_STATUSES
 from db.queries import (
     clear_topic_card_ids_if_unchanged,
     delete_user_topic,
@@ -169,9 +169,6 @@ async def recover_cardless_posts(
         return recovered
 
 
-_TERMINAL_STATUSES = ("published", "rejected", "cancelled")
-
-
 async def _still_cardless(
     session_factory: async_sessionmaker[AsyncSession],
     sub_id: int,
@@ -196,7 +193,7 @@ async def _still_cardless(
     if fresh.topic_card_message_id is not None:
         logger.info("Пост #%d: карточка появилась до восстановления, пропускаем", sub_id)
         return None
-    if fresh.status in _TERMINAL_STATUSES:
+    if fresh.status in TERMINAL_STATUSES:
         return None
     return fresh
 

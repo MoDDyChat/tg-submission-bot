@@ -36,7 +36,7 @@ async def test_delete_tracked_messages_removes_all_known_ids_except_skipped() ->
     assert deleted_ids == [1, 2, 4, 5]
 
 
-async def test_send_submission_view_text_only_updates_state_and_buttons(monkeypatch) -> None:
+async def test_render_submission_view_text_only_updates_state_and_buttons(monkeypatch) -> None:
     bot = make_message().bot
     message = make_message(bot=bot)
     message.answer.side_effect = [make_sent_message(10), make_sent_message(11)]
@@ -45,7 +45,7 @@ async def test_send_submission_view_text_only_updates_state_and_buttons(monkeypa
 
     monkeypatch.setattr(moderator_view, "get_submission_with_user", AsyncMock(return_value=submission))
 
-    result = await moderator_helpers._send_submission_view(message, AsyncMock(), 5, state)
+    result = await moderator_view.render_submission_view(message, AsyncMock(), 5, state)
 
     assert result is True
     assert state.state == ModeratorReview.viewing_post
@@ -77,7 +77,7 @@ async def test_cmd_start_review_keeps_pending_status_and_syncs_title(monkeypatch
     monkeypatch.setattr(review.topics, "update_submission_card", AsyncMock())
     monkeypatch.setattr(review.topics, "request_topic_title_sync", title_sync)
     monkeypatch.setattr(review, "_delete_tracked_messages", delete_tracked)
-    monkeypatch.setattr(review, "_send_submission_view", send_view)
+    monkeypatch.setattr(review, "render_submission_view", send_view)
 
     await review.cmd_start_review(message, session, state, db_user)
 
@@ -127,7 +127,7 @@ async def test_cmd_start_review_does_not_re_render_a_just_rendered_post(monkeypa
     monkeypatch.setattr(review.topics, "update_submission_card", AsyncMock())
     monkeypatch.setattr(review.topics, "request_topic_title_sync", AsyncMock())
     monkeypatch.setattr(review, "_delete_tracked_messages", delete_tracked)
-    monkeypatch.setattr(review, "_send_submission_view", send_view)
+    monkeypatch.setattr(review, "render_submission_view", send_view)
 
     await review.cmd_start_review(message, session, state, db_user)
 
@@ -155,7 +155,7 @@ async def test_cmd_start_review_re_renders_a_stale_view_of_the_same_post(monkeyp
     monkeypatch.setattr(review.topics, "update_submission_card", AsyncMock())
     monkeypatch.setattr(review.topics, "request_topic_title_sync", AsyncMock())
     monkeypatch.setattr(review, "_delete_tracked_messages", delete_tracked)
-    monkeypatch.setattr(review, "_send_submission_view", send_view)
+    monkeypatch.setattr(review, "render_submission_view", send_view)
 
     await review.cmd_start_review(message, session, state, db_user)
 
@@ -177,7 +177,7 @@ async def test_cmd_start_review_re_renders_when_another_post_is_open(monkeypatch
     monkeypatch.setattr(review.topics, "update_submission_card", AsyncMock())
     monkeypatch.setattr(review.topics, "request_topic_title_sync", AsyncMock())
     monkeypatch.setattr(review, "_delete_tracked_messages", AsyncMock())
-    monkeypatch.setattr(review, "_send_submission_view", send_view)
+    monkeypatch.setattr(review, "render_submission_view", send_view)
 
     await review.cmd_start_review(message, session, state, db_user)
 
@@ -208,7 +208,7 @@ async def test_cmd_start_review_serializes_concurrent_deep_links(monkeypatch) ->
     monkeypatch.setattr(review.topics, "update_submission_card", AsyncMock())
     monkeypatch.setattr(review.topics, "request_topic_title_sync", AsyncMock())
     monkeypatch.setattr(review, "_delete_tracked_messages", delete_tracked)
-    monkeypatch.setattr(review, "_send_submission_view", send_view)
+    monkeypatch.setattr(review, "render_submission_view", send_view)
     review._render_locks.pop(message.chat.id, None)
 
     await asyncio.gather(

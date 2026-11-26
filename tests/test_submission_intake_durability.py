@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 from aiogram.exceptions import TelegramRetryAfter
@@ -240,9 +241,9 @@ async def test_finalize_media_group_uses_the_same_durable_path(monkeypatch) -> N
         media_group_id=group_id,
     )
     first.answer = _tracing_answer(trace)
-    submission_intake._media_group_buffers[group_id] = [first]
-    submission_intake._media_group_locks[group_id] = asyncio.Lock()
-    submission_intake._media_group_timestamps[group_id] = submission_intake.time.monotonic()
+    submission_intake.intake_albums.messages[group_id] = [first]
+    submission_intake.intake_albums.locks[group_id] = asyncio.Lock()
+    submission_intake.intake_albums.timestamps[group_id] = time.monotonic()
 
     monkeypatch.setattr(submission_intake.asyncio, "sleep", _no_sleep)
     mocks = _patch_intake(monkeypatch, trace, make_submission(sub_id=14, user=db_user))

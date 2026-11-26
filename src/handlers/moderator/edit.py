@@ -6,13 +6,12 @@ from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import core.messages as msg
-from core.config import config
 from core.logging import get_logger
 from db.models import User
 from db.queries import get_submission_with_user, update_submission_caption
 from filters.not_command import NotCommand
 from keyboards.callbacks import SubmissionCB
-from services import edit_lock, topic_notifications, topics
+from services import topic_notifications, topics
 from states.moderator import ModeratorReview
 from utils.html_entities import get_html_text
 from utils.tags import (
@@ -24,7 +23,8 @@ from utils.tags import (
     validate_caption_length,
 )
 
-from ._helpers import TERMINAL_STATUSES, _delete_tracked_messages, _send_submission_view
+from ._helpers import TERMINAL_STATUSES, _delete_tracked_messages, _ensure_submission_lock
+from .view import render_submission_view
 
 logger = get_logger(__name__)
 
@@ -45,13 +45,10 @@ async def handle_edit_caption_start(
         return
 
     # Extend lock to keep session alive
-    still_mine = await edit_lock.extend_lock(
-        session, "submission", str(callback_data.sub_id), db_user.id,
-        ttl_seconds=config.edit_lock_ttl_seconds,
-    )
-    if not still_mine:
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(
+        callback, session, state, db_user.id,
+        sub_id=callback_data.sub_id, alert=True,
+    ):
         return
 
     await state.set_state(ModeratorReview.editing_caption)
@@ -85,14 +82,10 @@ async def handle_edit_caption_text(
     sub_id = data["sub_id"]
 
     # Extend lock before doing anything
-    still_mine = await edit_lock.extend_lock(
-        session, "submission", str(sub_id), db_user.id,
-        ttl_seconds=config.edit_lock_ttl_seconds,
-    )
-    if not still_mine:
-        await _delete_tracked_messages(message.bot, message.chat.id, data)
-        await state.clear()
-        await message.answer(msg.MODERATOR_LOCK_LOST)
+    if not await _ensure_submission_lock(
+        message, session, state, db_user.id,
+        sub_id=sub_id, alert=False, delete_tracked=True,
+    ):
         return
 
     sub = await get_submission_with_user(session, sub_id)
@@ -144,7 +137,7 @@ async def handle_edit_caption_text(
     except Exception:
         pass
 
-    await _send_submission_view(message, session, sub_id, state)
+    await render_submission_view(message, session, sub_id, state)
     if changed:
         await topic_notifications.notify_caption_changed(
             message.bot, session, sub, db_user, old_caption, new_caption

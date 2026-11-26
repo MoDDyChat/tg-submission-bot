@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from unittest.mock import AsyncMock
 
 from aiogram.types import MessageEntity
@@ -278,9 +279,9 @@ async def test_finalize_media_group_strips_caption_and_saves_suggested_tags(monk
         media_group_id=group_id,
         bot=first.bot,
     )
-    submission_intake._media_group_buffers[group_id] = [second, first]
-    submission_intake._media_group_locks[group_id] = asyncio.Lock()
-    submission_intake._media_group_timestamps[group_id] = submission_intake.time.monotonic()
+    submission_intake.intake_albums.messages[group_id] = [second, first]
+    submission_intake.intake_albums.locks[group_id] = asyncio.Lock()
+    submission_intake.intake_albums.timestamps[group_id] = time.monotonic()
 
     monkeypatch.setattr(submission_intake.asyncio, "sleep", _no_sleep)
     monkeypatch.setattr(submission_intake, "get_html_caption", lambda m: m.caption)

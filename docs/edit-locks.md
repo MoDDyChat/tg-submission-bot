@@ -76,8 +76,12 @@ handler review.py (/start review_<id>)
   → if False → "Пост сейчас редактирует другой модератор" ("Another moderator is currently editing this post")
 
 During an active session (FSM viewing_post):
-  → every callback starts with extend_lock(...)
-  → if False → MODERATOR_LOCK_LOST → FSM clear
+  → every handler starts with _ensure_submission_lock(...) (handlers/moderator/_helpers.py)
+  → if False → optional tracked-message cleanup → FSM clear → MODERATOR_LOCK_LOST
+    (alert for callbacks, plain reply for text messages) → handler returns, no side effects
+
+Cancel paths (publish_now cancel, schedule «Отмена»):
+  → _extend_submission_lock_from_state(...) — best effort, result ignored
 
 Terminal actions (publish / reject / ban):
   → release_lock after a successful action
@@ -111,10 +115,12 @@ handle_close_management / handle_home / _cancel_management:
 
 ## Behavior on lock loss
 
-On `extend_lock → False` (the lock expired or was taken over):
-- The moderator receives the `MODERATOR_LOCK_LOST` message from `core/messages.py`
+On `extend_lock → False` (the lock expired or was taken over), `_ensure_submission_lock` in `handlers/moderator/_helpers.py` is the one place that reacts:
+- The moderator receives the `MODERATOR_LOCK_LOST` message from `core/messages.py` — as a callback alert or a plain reply, depending on the `alert` flag
 - The FSM is cleared (`state.clear()`)
-- All temporary preview messages are deleted
+- All temporary preview messages are deleted where the place passes `delete_tracked=True`; the triggering message itself is deleted with `delete_event_message=True`
+
+`_ensure_submission_lock(event, session, state, moderator_id, *, sub_id=None, alert, delete_tracked=False, delete_event_message=False)` is the single implementation of "extend the lock, or tell the moderator it is lost"; it extends `sub_id` (or the id stored in FSM when `None`) and returns `bool`. Every difference between call sites is a flag, not a separate copy of the block, so a new handler must go through it. For a `CallbackQuery` the chat used for tracked-message cleanup comes from `event.message.chat` — the callback itself has no `chat`.
 
 ---
 

@@ -19,7 +19,8 @@ from services import edit_lock, topics
 from states.moderator import ModeratorReview
 from utils.formatting import user_mention
 
-from ._helpers import TERMINAL_STATUSES, _delete_tracked_messages, _send_submission_view
+from ._helpers import TERMINAL_STATUSES, _delete_tracked_messages
+from .view import render_submission_view
 from .management import show_moderator_home
 
 logger = get_logger(__name__)
@@ -108,7 +109,7 @@ async def cmd_start_review(
 
         await _delete_tracked_messages(message.bot, message.chat.id, data)
         await state.clear()
-        await _send_submission_view(message, session, sub_id, state)
+        await render_submission_view(message, session, sub_id, state)
         await state.update_data(view_rendered_at=time.time())
 
 

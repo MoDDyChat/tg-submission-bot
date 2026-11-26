@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import core.messages as msg
 from handlers.moderator import edit
+from services import edit_lock
 from states.moderator import ModeratorReview
 from tests.helpers import (
     FakeState,
@@ -27,7 +28,7 @@ async def test_edit_caption_start_sets_state(monkeypatch) -> None:
     callback = make_callback()
 
     monkeypatch.setattr(edit, "get_submission_with_user", AsyncMock(return_value=sub))
-    monkeypatch.setattr(edit.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
 
     await edit.handle_edit_caption_start(callback, AsyncMock(sub_id=4), session, state, db_user)
 
@@ -45,7 +46,7 @@ async def test_edit_caption_start_sends_copy_and_prompt(monkeypatch) -> None:
     callback.message.answer.side_effect = [make_sent_message(200), make_sent_message(201)]
 
     monkeypatch.setattr(edit, "get_submission_with_user", AsyncMock(return_value=sub))
-    monkeypatch.setattr(edit.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
 
     await edit.handle_edit_caption_start(callback, AsyncMock(sub_id=4), session, state, db_user)
 
@@ -66,7 +67,7 @@ async def test_edit_caption_start_empty_caption_sends_only_prompt(monkeypatch) -
     callback = make_callback()
 
     monkeypatch.setattr(edit, "get_submission_with_user", AsyncMock(return_value=sub))
-    monkeypatch.setattr(edit.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
 
     await edit.handle_edit_caption_start(callback, AsyncMock(sub_id=4), session, state, db_user)
 
@@ -86,7 +87,7 @@ async def test_edit_caption_start_aborts_on_lock_lost(monkeypatch) -> None:
     callback = make_callback()
 
     monkeypatch.setattr(edit, "get_submission_with_user", AsyncMock(return_value=sub))
-    monkeypatch.setattr(edit.edit_lock, "extend_lock", AsyncMock(return_value=False))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=False))
 
     await edit.handle_edit_caption_start(callback, AsyncMock(sub_id=4), session, state, db_user)
 
@@ -118,10 +119,10 @@ async def test_edit_caption_text_updates_caption(monkeypatch) -> None:
     update_caption = AsyncMock()
     send_view = AsyncMock(return_value=True)
 
-    monkeypatch.setattr(edit.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(edit, "get_submission_with_user", AsyncMock(return_value=sub))
     monkeypatch.setattr(edit, "update_submission_caption", update_caption)
-    monkeypatch.setattr(edit, "_send_submission_view", send_view)
+    monkeypatch.setattr(edit, "render_submission_view", send_view)
     monkeypatch.setattr(edit.topic_notifications, "notify_caption_changed", AsyncMock())
     monkeypatch.setattr(edit.topics, "update_submission_card", AsyncMock())
     monkeypatch.setattr(edit.topics, "request_topic_title_sync", AsyncMock())
@@ -145,10 +146,10 @@ async def test_edit_caption_text_unchanged_skips_notification(monkeypatch) -> No
     update_card = AsyncMock()
     title_sync = AsyncMock()
 
-    monkeypatch.setattr(edit.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(edit, "get_submission_with_user", AsyncMock(return_value=sub))
     monkeypatch.setattr(edit, "update_submission_caption", update_caption)
-    monkeypatch.setattr(edit, "_send_submission_view", send_view)
+    monkeypatch.setattr(edit, "render_submission_view", send_view)
     monkeypatch.setattr(edit.topic_notifications, "notify_caption_changed", notify)
     monkeypatch.setattr(edit.topics, "update_submission_card", update_card)
     monkeypatch.setattr(edit.topics, "request_topic_title_sync", title_sync)
@@ -171,10 +172,10 @@ async def test_edit_caption_text_empty_to_empty_skips_notification(monkeypatch) 
     sub = make_submission(sub_id=4, status="pending", caption=None, tags=[])
     notify = AsyncMock()
 
-    monkeypatch.setattr(edit.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(edit, "get_submission_with_user", AsyncMock(return_value=sub))
     monkeypatch.setattr(edit, "update_submission_caption", AsyncMock())
-    monkeypatch.setattr(edit, "_send_submission_view", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit, "render_submission_view", AsyncMock(return_value=True))
     monkeypatch.setattr(edit.topic_notifications, "notify_caption_changed", notify)
     monkeypatch.setattr(edit.topics, "update_submission_card", AsyncMock())
     monkeypatch.setattr(edit.topics, "request_topic_title_sync", AsyncMock())
@@ -192,10 +193,10 @@ async def test_edit_caption_text_changed_sends_notification(monkeypatch) -> None
     sub = make_submission(sub_id=4, status="pending", caption="Old caption", tags=[])
     notify = AsyncMock()
 
-    monkeypatch.setattr(edit.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(edit, "get_submission_with_user", AsyncMock(return_value=sub))
     monkeypatch.setattr(edit, "update_submission_caption", AsyncMock())
-    monkeypatch.setattr(edit, "_send_submission_view", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit, "render_submission_view", AsyncMock(return_value=True))
     monkeypatch.setattr(edit.topic_notifications, "notify_caption_changed", notify)
     monkeypatch.setattr(edit.topics, "update_submission_card", AsyncMock())
     monkeypatch.setattr(edit.topics, "request_topic_title_sync", AsyncMock())
@@ -217,7 +218,7 @@ async def test_edit_caption_text_rejects_too_long(monkeypatch) -> None:
     sub = make_submission(sub_id=4, status="pending", caption="Old", tags=[], media=[])
     update_caption = AsyncMock()
 
-    monkeypatch.setattr(edit.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(edit, "get_submission_with_user", AsyncMock(return_value=sub))
     monkeypatch.setattr(edit, "update_submission_caption", update_caption)
 
@@ -240,10 +241,10 @@ async def test_edit_caption_text_deletes_copy_after_save(monkeypatch) -> None:
     update_caption = AsyncMock()
     send_view = AsyncMock(return_value=True)
 
-    monkeypatch.setattr(edit.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(edit, "get_submission_with_user", AsyncMock(return_value=sub))
     monkeypatch.setattr(edit, "update_submission_caption", update_caption)
-    monkeypatch.setattr(edit, "_send_submission_view", send_view)
+    monkeypatch.setattr(edit, "render_submission_view", send_view)
     monkeypatch.setattr(edit.topic_notifications, "notify_caption_changed", AsyncMock())
     monkeypatch.setattr(edit.topics, "update_submission_card", AsyncMock())
     monkeypatch.setattr(edit.topics, "request_topic_title_sync", AsyncMock())
@@ -262,7 +263,7 @@ async def test_edit_caption_text_aborts_on_lock_lost(monkeypatch) -> None:
     message = make_message(text="New caption")
     update_caption = AsyncMock()
 
-    monkeypatch.setattr(edit.edit_lock, "extend_lock", AsyncMock(return_value=False))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=False))
     monkeypatch.setattr(edit, "update_submission_caption", update_caption)
 
     await edit.handle_edit_caption_text(message, session, state, db_user)
@@ -281,10 +282,10 @@ async def test_edit_caption_text_preserves_html(monkeypatch) -> None:
     update_caption = AsyncMock()
     send_view = AsyncMock(return_value=True)
 
-    monkeypatch.setattr(edit.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(edit, "get_submission_with_user", AsyncMock(return_value=sub))
     monkeypatch.setattr(edit, "update_submission_caption", update_caption)
-    monkeypatch.setattr(edit, "_send_submission_view", send_view)
+    monkeypatch.setattr(edit, "render_submission_view", send_view)
     monkeypatch.setattr(edit.topic_notifications, "notify_caption_changed", AsyncMock())
     monkeypatch.setattr(edit.topics, "update_submission_card", AsyncMock())
     monkeypatch.setattr(edit.topics, "request_topic_title_sync", AsyncMock())

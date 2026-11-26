@@ -9,20 +9,20 @@ from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import core.messages as msg
-from core.config import config
 from core.logging import get_logger
 from db.models import User
 from db.queries import get_submission_with_user, get_submission_media, delete_media_unless_last
 from filters.not_command import NotCommand
 from keyboards.callbacks import SubmissionCB, MediaCB
 from keyboards.moderator import media_manager_kb
-from services import edit_lock, topics, media_append
+from services import topics, media_append
 from services.media_append import AppendResult
 from services import topic_notifications
 from states.moderator import ModeratorReview
 from utils.media import extract_media_info
 from utils.formatting import format_media_manager_text
-from ._helpers import TERMINAL_STATUSES, render_submission_view
+from ._helpers import TERMINAL_STATUSES, _ensure_submission_lock
+from .view import render_submission_view
 
 logger = get_logger(__name__)
 
@@ -47,13 +47,9 @@ async def handle_edit_media_open(
         await callback.answer(msg.SUBMISSION_NOT_AVAILABLE, show_alert=True)
         return
     media_append.clear_append_cancel(sub_id)
-    still_mine = await edit_lock.extend_lock(
-        session, "submission", str(sub_id), db_user.id,
-        ttl_seconds=config.edit_lock_ttl_seconds,
-    )
-    if not still_mine:
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(
+        callback, session, state, db_user.id, sub_id=sub_id, alert=True,
+    ):
         return
     if await state.get_state() == ModeratorReview.editing_media:
         data = await state.get_data()
@@ -89,13 +85,9 @@ async def handle_media_delete(
     db_user: User,
 ) -> None:
     sub_id = callback_data.sub_id
-    still_mine = await edit_lock.extend_lock(
-        session, "submission", str(sub_id), db_user.id,
-        ttl_seconds=config.edit_lock_ttl_seconds,
-    )
-    if not still_mine:
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(
+        callback, session, state, db_user.id, sub_id=sub_id, alert=True,
+    ):
         return
     media = await get_submission_media(session, sub_id)
     if len(media) <= 1:
@@ -126,13 +118,9 @@ async def handle_media_add_start(
     db_user: User,
 ) -> None:
     sub_id = callback_data.sub_id
-    still_mine = await edit_lock.extend_lock(
-        session, "submission", str(sub_id), db_user.id,
-        ttl_seconds=config.edit_lock_ttl_seconds,
-    )
-    if not still_mine:
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(
+        callback, session, state, db_user.id, sub_id=sub_id, alert=True,
+    ):
         return
     await state.set_state(ModeratorReview.adding_media)
     await state.update_data(sub_id=sub_id)
@@ -169,13 +157,9 @@ async def handle_adding_single_media(
 ) -> None:
     data = await state.get_data()
     sub_id = data["sub_id"]
-    still_mine = await edit_lock.extend_lock(
-        session, "submission", str(sub_id), db_user.id,
-        ttl_seconds=config.edit_lock_ttl_seconds,
-    )
-    if not still_mine:
-        await state.clear()
-        await message.answer(msg.MODERATOR_LOCK_LOST)
+    if not await _ensure_submission_lock(
+        message, session, state, db_user.id, sub_id=sub_id, alert=False,
+    ):
         return
     # Та же блокировка, что у финализации альбома: иначе оба пути читают
     # одни и те же вложения и вместе превышают лимит.
@@ -229,13 +213,9 @@ async def handle_media_done(
     db_user: User,
 ) -> None:
     sub_id = callback_data.sub_id
-    still_mine = await edit_lock.extend_lock(
-        session, "submission", str(sub_id), db_user.id,
-        ttl_seconds=config.edit_lock_ttl_seconds,
-    )
-    if not still_mine:
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(
+        callback, session, state, db_user.id, sub_id=sub_id, alert=True,
+    ):
         return
     await session.commit()
     data = await state.get_data()

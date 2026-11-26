@@ -3,6 +3,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import core.messages as msg
+from core.config import config
 from core.exceptions import PublishFailedError
 from handlers.moderator import publish_now
 from states.moderator import ModeratorReview
@@ -165,7 +166,8 @@ async def test_cancel_returns_to_viewing_post(monkeypatch) -> None:
     state = _confirm_state()
     callback = make_callback(message=make_message())
     db_user = make_user(user_id=2, telegram_id=202)
-    monkeypatch.setattr(publish_now.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    extend = AsyncMock(return_value=True)
+    monkeypatch.setattr(publish_now.edit_lock, "extend_lock", extend)
 
     await publish_now.handle_publish_now_cancel(callback, session, state, db_user)
 
@@ -175,3 +177,96 @@ async def test_cancel_returns_to_viewing_post(monkeypatch) -> None:
     assert state.data["actions_message_id"] == 11
     assert state.data["schedule_message_id"] is None
     callback.answer.assert_awaited_once_with("Отменено.")
+    # Cancelling is not an action on the post: the lock is only refreshed,
+    # and a lost refresh keeps the post open (viewing_post above).
+    extend.assert_awaited_once_with(
+        session, "submission", "9", db_user.id,
+        ttl_seconds=config.edit_lock_ttl_seconds,
+    )
+
+
+async def test_cancel_without_sub_id_skips_lock_refresh(monkeypatch) -> None:
+    session = AsyncMock()
+    state = FakeState({"media_message_ids": [10]})
+    callback = make_callback(message=make_message())
+    db_user = make_user(user_id=2, telegram_id=202)
+    extend = AsyncMock(return_value=True)
+    monkeypatch.setattr(publish_now.edit_lock, "extend_lock", extend)
+
+    await publish_now.handle_publish_now_cancel(callback, session, state, db_user)
+
+    extend.assert_not_awaited()
+    assert state.state == ModeratorReview.viewing_post
+    callback.answer.assert_awaited_once_with("Отменено.")
+
+
+# ── lock checks ─────────────────────────────────────────────────────
+
+
+async def test_start_sets_confirm_state_after_lock_extension(monkeypatch) -> None:
+    session = AsyncMock()
+    state = FakeState()
+    callback = make_callback(message=make_message())
+    db_user = make_user(user_id=2, telegram_id=202)
+    submission = make_submission(sub_id=9, status="pending")
+    extend = AsyncMock(return_value=True)
+
+    monkeypatch.setattr(
+        publish_now, "get_submission_with_user", AsyncMock(return_value=submission)
+    )
+    monkeypatch.setattr(publish_now.edit_lock, "extend_lock", extend)
+
+    await publish_now.handle_publish_now_start(callback, AsyncMock(sub_id=9), session, state, db_user)
+
+    extend.assert_awaited_once_with(
+        session, "submission", "9", db_user.id,
+        ttl_seconds=config.edit_lock_ttl_seconds,
+    )
+    assert state.state == ModeratorReview.confirm_publish_now
+    assert state.data["sub_id"] == 9
+    assert state.cleared is False
+    callback.answer.assert_awaited_once_with()
+
+
+async def test_start_aborts_without_prompt_when_lock_lost(monkeypatch) -> None:
+    session = AsyncMock()
+    state = FakeState()
+    callback = make_callback(message=make_message())
+    db_user = make_user(user_id=2, telegram_id=202)
+    submission = make_submission(sub_id=9, status="pending")
+
+    monkeypatch.setattr(
+        publish_now, "get_submission_with_user", AsyncMock(return_value=submission)
+    )
+    monkeypatch.setattr(publish_now.edit_lock, "extend_lock", AsyncMock(return_value=False))
+
+    await publish_now.handle_publish_now_start(callback, AsyncMock(sub_id=9), session, state, db_user)
+
+    callback.answer.assert_awaited_once_with(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    assert state.cleared is True
+    assert state.state is None
+    callback.message.answer.assert_not_awaited()
+
+
+async def test_confirm_aborts_before_claim_when_lock_lost(monkeypatch) -> None:
+    session = AsyncMock()
+    state = _confirm_state()
+    callback = make_callback(message=make_message())
+    db_user = make_user(user_id=2, telegram_id=202)
+    submission = make_submission(sub_id=9, status="pending")
+    transition = AsyncMock(return_value=True)
+    create_pub = AsyncMock()
+
+    monkeypatch.setattr(
+        publish_now, "get_submission_with_user", AsyncMock(return_value=submission)
+    )
+    monkeypatch.setattr(publish_now.edit_lock, "extend_lock", AsyncMock(return_value=False))
+    monkeypatch.setattr(publish_now, "transition_submission_status", transition)
+    monkeypatch.setattr(publish_now, "create_publication", create_pub)
+
+    await publish_now.handle_publish_now_confirm(callback, session, state, db_user)
+
+    callback.answer.assert_awaited_once_with(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    assert state.cleared is True
+    transition.assert_not_awaited()
+    create_pub.assert_not_awaited()

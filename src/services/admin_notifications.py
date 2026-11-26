@@ -9,7 +9,7 @@ Usage example::
         bot, session,
         actor=db_user,
         action_text=ADMIN_NOTIFY_USER_UNBANNED.format(
-            actor=actor_display(db_user),
+            actor=user_mention(db_user),
             user=user_mention(target),
         ),
     )
@@ -30,14 +30,8 @@ from core.config import config
 from core.logging import get_logger
 from db.models import User
 from db.queries import get_admin_users
-from utils.formatting import user_mention
 
 logger = get_logger(__name__)
-
-
-def actor_display(user: User) -> str:
-    """Return an HTML-safe display string for the actor (moderator)."""
-    return user_mention(user)
 
 
 _NOTIFY_MAX_ATTEMPTS = 2

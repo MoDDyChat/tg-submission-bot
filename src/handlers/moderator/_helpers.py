@@ -1,11 +1,15 @@
-"""Shared helpers: constants, tracked-message cleanup, submission view renderer."""
+"""Shared helpers: constants, tracked-message cleanup, submission lock checks."""
 
+import core.messages as msg
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
+from core.logging import get_logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from db.models import TERMINAL_STATUSES  # noqa: F401 — реэкспорт для handler-модулей
 from states.moderator import ModeratorReview
 
-TERMINAL_STATUSES = {"cancelled", "published", "rejected"}
+logger = get_logger(__name__)
 
 # State data keys that hold message IDs requiring cleanup
 _TRACKED_MESSAGE_KEYS = (
@@ -64,13 +68,6 @@ async def _return_to_viewing_post(
     )
 
 
-# Imported here so callers that do `from ._helpers import _send_submission_view`
-# continue to work unchanged.  New code should import render_submission_view
-# directly from handlers.moderator.view.
-from .view import render_submission_view  # noqa: E402
-_send_submission_view = render_submission_view
-
-
 async def _drop_pending_publication(session: AsyncSession, sub_id: int) -> int | None:
     """Delete the publication row of *sub_id*; return its id, or None if there was none.
 
@@ -118,3 +115,112 @@ async def _extend_submission_lock_from_state(
         session, "submission", str(sub_id), moderator_id,
         ttl_seconds=config.edit_lock_ttl_seconds,
     )
+
+
+async def _ensure_submission_lock(
+    event,
+    session: AsyncSession,
+    state: FSMContext,
+    moderator_id: int,
+    *,
+    sub_id: int | None = None,
+    alert: bool,
+    delete_tracked: bool = False,
+    delete_event_message: bool = False,
+) -> bool:
+    """Extend the submission lock, or answer the event with the lock-lost notice.
+
+    Extends the lock of *sub_id* (or of the ``sub_id`` stored in FSM state when it
+    is None) and returns True while *moderator_id* still owns it.
+
+    On a lost lock the sequence is: optionally delete the tracked messages, clear
+    the FSM state, optionally delete the event's own message, then answer the
+    event — as an alert (``alert=True``, callbacks) or as a plain reply
+    (``alert=False``, messages).  The choice is a flag rather than an
+    ``isinstance`` check so both aiogram event types and test doubles behave the
+    same way.
+
+    Tracked messages are cleaned up in ``event.bot``/``event.chat`` for a Message;
+    a CallbackQuery has no ``chat``, so its ``event.message.chat`` is used.
+    """
+    from core.config import config
+    from services import edit_lock
+
+    if sub_id is not None:
+        locked = await edit_lock.extend_lock(
+            session, "submission", str(sub_id), moderator_id,
+            ttl_seconds=config.edit_lock_ttl_seconds,
+        )
+    else:
+        locked = await _extend_submission_lock_from_state(session, state, moderator_id)
+    if locked:
+        return True
+
+    if delete_tracked:
+        data = await state.get_data()
+        chat = getattr(event, "chat", None) or event.message.chat
+        await _delete_tracked_messages(event.bot, chat.id, data)
+    await state.clear()
+    if delete_event_message:
+        try:
+            await event.delete()
+        except Exception:
+            pass
+    if alert:
+        await event.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    else:
+        await event.answer(msg.MODERATOR_LOCK_LOST)
+    return False
+
+
+async def edit_or_send_tracked(
+    bot,
+    chat_id: int,
+    state: FSMContext,
+    text: str,
+    reply_markup,
+    *,
+    state_key: str,
+    message_id: int | None = None,
+    warning: str,
+) -> int:
+    """Edit the tracked message, or send a new one when it cannot be edited.
+
+    ``target`` is *message_id* or the id stored in FSM state under *state_key*.
+    A missing/unknown target and Telegram's "message to edit not found" both fall
+    back to sending a fresh message; "message is not modified" keeps the existing
+    one.  The id actually on screen is written back to *state_key* so the next
+    render (and the tracked-message cleanup) uses it.
+
+    *warning* is a ``%s`` log template used for every other ``TelegramBadRequest``.
+    """
+    data = await state.get_data()
+    target_message_id = message_id or data.get(state_key)
+
+    if target_message_id is not None:
+        try:
+            await bot.edit_message_text(
+                text,
+                chat_id=chat_id,
+                message_id=target_message_id,
+                parse_mode="HTML",
+                reply_markup=reply_markup,
+            )
+            await state.update_data(**{state_key: target_message_id})
+            return target_message_id
+        except TelegramBadRequest as exc:
+            error_text = str(exc).lower()
+            if "message is not modified" in error_text:
+                await state.update_data(**{state_key: target_message_id})
+                return target_message_id
+            if "message to edit not found" not in error_text:
+                logger.warning(warning, exc)
+
+    sent = await bot.send_message(
+        chat_id,
+        text,
+        parse_mode="HTML",
+        reply_markup=reply_markup,
+    )
+    await state.update_data(**{state_key: sent.message_id})
+    return sent.message_id

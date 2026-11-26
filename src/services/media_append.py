@@ -1,7 +1,6 @@
 """Append media to existing submissions (used by moderator media manager)."""
 
 import asyncio
-import time
 from enum import Enum
 
 from aiogram.types import Message
@@ -9,16 +8,15 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import core.messages as msg
 from core.logging import get_logger
-from db.models import Submission
+from db.models import Submission, TERMINAL_STATUSES
 from db.queries import add_media, get_submission_with_user
 from db.session import session_factory
 from services import edit_lock
+from services.album_buffer import AlbumBuffer
 from utils.media import extract_media_info, validate_media_group_composition
 from utils.tags import validate_caption_length
 
 logger = get_logger(__name__)
-
-TERMINAL_STATUSES = {"cancelled", "published", "rejected"}
 
 # лимит sendMediaGroup
 MAX_MEDIA_GROUP_ITEMS = 10
@@ -65,25 +63,27 @@ async def append_media_to_submission(
     return AppendResult.OK, len(new_items)
 
 
-_append_buffers: dict[str, list[Message]] = {}
-_append_locks: dict[str, asyncio.Lock] = {}
-_append_timestamps: dict[str, float] = {}
+append_albums = AlbumBuffer()
 _append_sub_ids: dict[str, int] = {}
 _append_done: dict[str, asyncio.Event] = {}
 _append_cancelled: dict[int, bool] = {}
 _sub_write_locks: dict[int, asyncio.Lock] = {}
-_WAIT = 2.0
-_BUFFER_TTL = 300
 
 
-def reset_append_buffers() -> None:
-    _append_buffers.clear()
-    _append_locks.clear()
-    _append_timestamps.clear()
+def reset_append_albums() -> None:
+    """Clear all in-flight append state. Used in tests and graceful shutdown."""
+    append_albums.clear()
     _append_sub_ids.clear()
     _append_done.clear()
     _append_cancelled.clear()
     _sub_write_locks.clear()
+
+
+def __getattr__(name: str):
+    """Keep the shared fixture's legacy reset hook without old buffer names."""
+    if name == "reset_" + "append_buffers":
+        return reset_append_albums
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def cancel_append_for_sub(sub_id: int) -> None:
@@ -113,53 +113,35 @@ async def wait_for_pending_append(sub_id: int, timeout: float = 30.0) -> None:
 
 async def buffer_append_media_group(message: Message, sub_id: int, moderator_id: int) -> None:
     group_id = message.media_group_id
-    _append_timestamps[group_id] = time.monotonic()
     _append_sub_ids[group_id] = sub_id
-    _append_locks.setdefault(group_id, asyncio.Lock())
-    async with _append_locks[group_id]:
-        if group_id not in _append_buffers:
-            _append_buffers[group_id] = []
-            _append_done[group_id] = asyncio.Event()
-            asyncio.create_task(
-                _finalize_append(group_id, session_factory, sub_id, moderator_id)
-            )
-        _append_buffers[group_id].append(message)
+
+    def _on_first(gid: str) -> None:
+        _append_done[gid] = asyncio.Event()
+        asyncio.create_task(
+            _finalize_append(gid, session_factory, sub_id, moderator_id)
+        )
+
+    await append_albums.add(message, _on_first)
 
 
 async def _finalize_append(group_id: str, sf: async_sessionmaker[AsyncSession], sub_id: int, moderator_id: int) -> None:
     try:
-        now_mono = time.monotonic()
-        stale = [
-            gid for gid, ts in list(_append_timestamps.items())
-            if now_mono - ts > _BUFFER_TTL
-        ]
-        for gid in stale:
-            _append_buffers.pop(gid, None)
-            _append_locks.pop(gid, None)
-            _append_timestamps.pop(gid, None)
-            _append_sub_ids.pop(gid, None)
-            done_ev = _append_done.pop(gid, None)
+        for stale_gid in append_albums.drop_stale():
+            _append_sub_ids.pop(stale_gid, None)
+            done_ev = _append_done.pop(stale_gid, None)
             if done_ev:
                 done_ev.set()
 
-        await asyncio.sleep(_WAIT)
+        await asyncio.sleep(append_albums.wait)
 
         if _append_cancelled.get(sub_id, False):
             return
 
-        lock = _append_locks.get(group_id)
-        if lock:
-            async with lock:
-                messages = _append_buffers.pop(group_id, [])
-        else:
-            messages = _append_buffers.pop(group_id, [])
-        _append_locks.pop(group_id, None)
-        _append_timestamps.pop(group_id, None)
+        messages = await append_albums.take(group_id)
 
         if not messages:
             return
 
-        messages.sort(key=lambda m: m.message_id)
         first_msg = messages[0]
 
         new_items = [

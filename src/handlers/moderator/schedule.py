@@ -24,7 +24,7 @@ from db.queries import (
 from keyboards.calendar import calendar_kb, hours_kb, minutes_kb
 from keyboards.callbacks import CalendarCB, ConfirmCB, SubmissionCB, TimeCB
 from keyboards.moderator import confirm_schedule_kb, submission_actions_kb
-from services import edit_lock, topic_notifications, topics
+from services import topic_notifications, topics
 from services.author_card import request_author_card
 from services.dashboard import request_dashboard
 from services.schedule_occupancy import DayOccupancy, get_day_occupancy, get_month_occupancy
@@ -37,6 +37,7 @@ from db.session import session_factory
 
 from ._helpers import (
     TERMINAL_STATUSES,
+    _ensure_submission_lock,
     _extend_submission_lock_from_state,
     _return_to_viewing_post,
 )
@@ -86,13 +87,9 @@ async def handle_schedule_start(
         return
 
     # Extend lock to keep session alive
-    still_mine = await edit_lock.extend_lock(
-        session, "submission", str(callback_data.sub_id), db_user.id,
-        ttl_seconds=config.edit_lock_ttl_seconds,
-    )
-    if not still_mine:
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(
+        callback, session, state, db_user.id, sub_id=callback_data.sub_id, alert=True,
+    ):
         return
 
     tz = ZoneInfo(config.timezone)
@@ -118,9 +115,7 @@ async def handle_calendar_day(
     state: FSMContext,
     db_user: User,
 ) -> None:
-    if not await _extend_submission_lock_from_state(session, state, db_user.id):
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(callback, session, state, db_user.id, alert=True):
         return
     await state.update_data(
         pub_year=callback_data.year,
@@ -150,9 +145,7 @@ async def handle_calendar_prev(
     state: FSMContext,
     db_user: User,
 ) -> None:
-    if not await _extend_submission_lock_from_state(session, state, db_user.id):
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(callback, session, state, db_user.id, alert=True):
         return
     year, month = callback_data.year, callback_data.month
     month -= 1
@@ -174,9 +167,7 @@ async def handle_calendar_next(
     state: FSMContext,
     db_user: User,
 ) -> None:
-    if not await _extend_submission_lock_from_state(session, state, db_user.id):
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(callback, session, state, db_user.id, alert=True):
         return
     year, month = callback_data.year, callback_data.month
     month += 1
@@ -203,9 +194,7 @@ async def handle_hours_back_to_calendar(
     state: FSMContext,
     db_user: User,
 ) -> None:
-    if not await _extend_submission_lock_from_state(session, state, db_user.id):
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(callback, session, state, db_user.id, alert=True):
         return
     await state.set_state(ModeratorReview.picking_date)
     busy_days = await _month_busy(session, callback_data.year, callback_data.month, state)
@@ -224,9 +213,7 @@ async def handle_minutes_back_to_hours(
     state: FSMContext,
     db_user: User,
 ) -> None:
-    if not await _extend_submission_lock_from_state(session, state, db_user.id):
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(callback, session, state, db_user.id, alert=True):
         return
     date_str = f"{callback_data.day:02d}.{callback_data.month:02d}.{callback_data.year}"
     await state.set_state(ModeratorReview.picking_hour)
@@ -251,9 +238,7 @@ async def handle_pick_hour(
     state: FSMContext,
     db_user: User,
 ) -> None:
-    if not await _extend_submission_lock_from_state(session, state, db_user.id):
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(callback, session, state, db_user.id, alert=True):
         return
     await state.update_data(pub_hour=callback_data.hour)
     await state.set_state(ModeratorReview.picking_minute)
@@ -292,9 +277,7 @@ async def handle_pick_minute(
         tzinfo=tz,
     )
 
-    if not await _extend_submission_lock_from_state(session, state, db_user.id):
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(callback, session, state, db_user.id, alert=True):
         return
 
     sub = await get_submission_with_user(session, data["sub_id"])
@@ -516,9 +499,7 @@ async def handle_confirm_back(
     db_user: User,
 ) -> None:
     """Go back to minute picking."""
-    if not await _extend_submission_lock_from_state(session, state, db_user.id):
-        await state.clear()
-        await callback.answer(msg.MODERATOR_LOCK_LOST, show_alert=True)
+    if not await _ensure_submission_lock(callback, session, state, db_user.id, alert=True):
         return
     await _drop_confirm_caption(callback, state)
     data = await state.get_data()
@@ -567,9 +548,6 @@ async def handle_confirm_no(
     data = await state.get_data()
     sub_id = data.get("sub_id")
     if sub_id:
-        await edit_lock.extend_lock(
-            session, "submission", str(sub_id), db_user.id,
-            ttl_seconds=config.edit_lock_ttl_seconds,
-        )
+        await _extend_submission_lock_from_state(session, state, db_user.id)
     await _return_to_viewing_post(state, sub_id, data)
     await callback.answer("Отменено.")

@@ -286,6 +286,23 @@ async def test_notify_role_change_uses_correct_action_text(action: str, message_
     assert notify.call_args.kwargs["action_text"] == expected
 
 
+async def test_notify_role_change_escapes_actor_full_name() -> None:
+    """Actor without a username is rendered from the escaped full_name."""
+    bot = AsyncMock()
+    session = AsyncMock()
+    actor = make_user(user_id=9, telegram_id=90, username=None, full_name="<Mod>")
+
+    with patch.object(admin_notifications, "notify_admins", AsyncMock()) as notify:
+        await roles.notify_role_change(
+            bot, session, actor=actor, target=_target(), action="moderator_granted",
+        )
+
+    notify.assert_awaited_once()
+    assert notify.call_args.kwargs["action_text"] == msg.ADMIN_NOTIFY_MODERATOR_ADDED.format(
+        actor="&lt;Mod&gt;", user="@bob",
+    )
+
+
 async def test_notify_role_change_sends_dm_to_target() -> None:
     bot = AsyncMock()
     session = AsyncMock()

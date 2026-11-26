@@ -8,20 +8,21 @@ from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import core.messages as msg
-from core.config import config
 from core.exceptions import CannotBanModeratorError
 from core.logging import get_logger
 from db.models import User
 from db.queries import ban_user, get_submission_with_user
 from filters.not_command import NotCommand
 from keyboards.callbacks import SubmissionCB
-from services import admin_notifications, edit_lock, topic_notifications, topics
+from services import admin_notifications, topic_notifications, topics
 from services.author_card import request_author_card
 from services.dashboard import request_dashboard
 from states.moderator import ModeratorReview
+from utils.formatting import user_mention
 from utils.html_entities import get_html_text
 
-from ._helpers import _send_submission_view
+from ._helpers import _ensure_submission_lock
+from .view import render_submission_view
 
 logger = get_logger(__name__)
 
@@ -75,13 +76,11 @@ async def handle_ban_reason(
     sub_id = data.get("sub_id")
     sub = None
     if sub_id:
-        ok = await edit_lock.extend_lock(
-            session, "submission", str(sub_id),
-            db_user.id, ttl_seconds=config.edit_lock_ttl_seconds,
-        )
-        if not ok:
-            await message.answer(msg.MODERATOR_LOCK_LOST)
-            await state.clear()
+        # Extend the submission lock; a lost lock aborts the whole ban flow
+        if not await _ensure_submission_lock(
+            message, session, state, db_user.id,
+            sub_id=sub_id, alert=False,
+        ):
             return
 
         sub = await get_submission_with_user(session, sub_id)
@@ -118,7 +117,7 @@ async def handle_ban_reason(
         message.bot, session,
         actor=db_user,
         action_text=msg.ADMIN_NOTIFY_USER_BANNED.format(
-            actor=admin_notifications.actor_display(db_user),
+            actor=user_mention(db_user),
             user=html.escape(user_display),
             reason=reason_html,
         ),
@@ -144,6 +143,6 @@ async def handle_ban_reason(
     )
 
     if sub_id:
-        await _send_submission_view(message, session, sub_id, state)
+        await render_submission_view(message, session, sub_id, state)
     else:
         await state.clear()

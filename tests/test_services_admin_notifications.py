@@ -9,6 +9,7 @@ from aiogram.exceptions import TelegramAPIError
 from services import admin_notifications
 from tests.helpers import make_user
 from db.models import User
+from utils.formatting import user_mention
 
 
 # ── Helpers ────────────────────────────────────────────────────────
@@ -19,21 +20,21 @@ def _make_admin(telegram_id: int, username: str | None = None) -> User:
     return u
 
 
-# ── actor_display / user_display ─────────────────────────────────
+# ── user_mention ─────────────────────────────────────────────────
 
-def test_actor_display_with_username() -> None:
+def test_user_mention_with_username() -> None:
     user = make_user(username="alice")
-    assert admin_notifications.actor_display(user) == "@alice"
+    assert user_mention(user) == "@alice"
 
 
-def test_actor_display_without_username() -> None:
+def test_user_mention_without_username() -> None:
     user = make_user(username=None, full_name="Alice B")
-    assert admin_notifications.actor_display(user) == "Alice B"
+    assert user_mention(user) == "Alice B"
 
 
-def test_actor_display_escapes_html() -> None:
+def test_user_mention_escapes_html() -> None:
     user = make_user(username=None, full_name="<Admin>")
-    assert "&lt;Admin&gt;" in admin_notifications.actor_display(user)
+    assert "&lt;Admin&gt;" in user_mention(user)
 
 
 # ── notify_admins — sends DM to each admin ───────────────────────

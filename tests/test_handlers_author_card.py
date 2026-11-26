@@ -111,14 +111,15 @@ async def test_handle_ban_start_already_banned(monkeypatch) -> None:
 async def test_handle_ban_reason_bans_and_notifies(monkeypatch) -> None:
     session = AsyncMock()
     state = FakeState({"author_card_user_id": 9})
-    db_user = make_user(user_id=2)
+    db_user = make_user(user_id=2, username=None, full_name="<Mod>")
     message = make_message(text="Spam")
     target = make_user(user_id=9)
 
     ban_user_mock = AsyncMock()
+    notify = AsyncMock()
     monkeypatch.setattr(author_card, "ban_user", ban_user_mock)
     monkeypatch.setattr(author_card, "get_user_by_id", AsyncMock(return_value=target))
-    monkeypatch.setattr(author_card.admin_notifications, "notify_admins", AsyncMock())
+    monkeypatch.setattr(author_card.admin_notifications, "notify_admins", notify)
     monkeypatch.setattr(author_card.topics, "request_topic_title_sync", AsyncMock())
     request_mock = AsyncMock()
     monkeypatch.setattr(author_card, "request_author_card", request_mock)
@@ -129,6 +130,10 @@ async def test_handle_ban_reason_bans_and_notifies(monkeypatch) -> None:
     request_mock.assert_called_once_with(9)
     assert state.cleared is True
     message.answer.assert_awaited()
+    notify.assert_awaited_once()
+    assert notify.call_args.kwargs["action_text"] == msg.ADMIN_NOTIFY_USER_BANNED.format(
+        actor="&lt;Mod&gt;", user="@artist", reason="Spam",
+    )
 
 
 async def test_handle_ban_reason_handles_concurrent_grant_race(monkeypatch) -> None:
@@ -180,13 +185,14 @@ async def test_handle_ban_reason_already_banned_no_notify(monkeypatch) -> None:
 async def test_handle_unban_clears_flag_and_marks_card_dirty(monkeypatch) -> None:
     session = AsyncMock()
     db_user = make_user(user_id=2)
-    target = make_user(user_id=9, is_banned=True, ban_reason="spam")
+    target = make_user(user_id=9, username="target", is_banned=True, ban_reason="spam")
     callback = make_callback()
 
     monkeypatch.setattr(author_card, "get_user_by_id", AsyncMock(return_value=target))
     unban_mock = AsyncMock()
+    notify = AsyncMock()
     monkeypatch.setattr(author_card, "unban_user", unban_mock)
-    monkeypatch.setattr(author_card.admin_notifications, "notify_admins", AsyncMock())
+    monkeypatch.setattr(author_card.admin_notifications, "notify_admins", notify)
     monkeypatch.setattr(author_card.topic_notifications, "notify_unbanned", AsyncMock())
     monkeypatch.setattr(author_card.topics, "request_topic_title_sync", AsyncMock())
     request_mock = AsyncMock()
@@ -197,6 +203,10 @@ async def test_handle_unban_clears_flag_and_marks_card_dirty(monkeypatch) -> Non
     unban_mock.assert_awaited_once_with(session, 9)
     request_mock.assert_called_once_with(9)
     callback.answer.assert_awaited_once()
+    notify.assert_awaited_once()
+    assert notify.call_args.kwargs["action_text"] == msg.ADMIN_NOTIFY_USER_UNBANNED.format(
+        actor="@artist", user="@target",
+    )
 
 
 async def test_handle_unban_already_unbanned_no_notify(monkeypatch) -> None:

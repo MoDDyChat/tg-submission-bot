@@ -21,13 +21,7 @@ from aiogram.exceptions import (
     TelegramNetworkError,
     TelegramRetryAfter,
 )
-from aiogram.types import (
-    InlineKeyboardMarkup,
-    InputMediaAnimation,
-    InputMediaDocument,
-    InputMediaPhoto,
-    InputMediaVideo,
-)
+from aiogram.types import InlineKeyboardMarkup
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -43,7 +37,7 @@ from core.messages import (
     TOPIC_WELCOME_TEXT,
 )
 from core.topic_status_config import get_style as _get_status_style
-from db.models import EditLock, Submission, User, UserTopic
+from db.models import TERMINAL_STATUSES, EditLock, Submission, User, UserTopic
 from db.session import session_factory as _session_factory
 from db.queries import (
     clear_topic_card_ids,
@@ -66,23 +60,10 @@ from db.queries import (
 from keyboards.moderator import topic_submission_card_kb
 from services.author_card import create_author_card_message
 from services.tag_parsing import deserialize_suggested
+from utils.media import input_media_class, send_method_name
 from utils.tags import MAX_TEXT_CAPTION, format_tags_line, strip_html_for_length
 
 logger = get_logger(__name__)
-
-MEDIA_SEND_FN: dict[str, str] = {
-    "photo": "send_photo",
-    "video": "send_video",
-    "animation": "send_animation",
-    "document": "send_document",
-}
-
-MEDIA_INPUT_CLS = {
-    "photo": InputMediaPhoto,
-    "video": InputMediaVideo,
-    "animation": InputMediaAnimation,
-    "document": InputMediaDocument,
-}
 
 # Hint substrings returned by Telegram when a forum topic is closed
 _TOPIC_CLOSED_HINTS = ("topic_closed", "topic was closed")
@@ -135,14 +116,13 @@ async def compute_topic_status_key(session: AsyncSession, user_id: int) -> str:
       SCHEDULED — any scheduled submission
       then terminal: PUBLISHED (if any published) > last terminal status by updated_at
     """
-    terminal = {"published", "rejected", "cancelled"}
 
     # Fetch all active (non-terminal) submissions for this user
     active_result = await session.execute(
         select(Submission)
         .where(
             Submission.user_id == user_id,
-            Submission.status.notin_(list(terminal)),
+            Submission.status.notin_(list(TERMINAL_STATUSES)),
         )
         .order_by(Submission.updated_at.desc())
     )
@@ -181,7 +161,7 @@ async def compute_topic_status_key(session: AsyncSession, user_id: int) -> str:
         select(Submission)
         .where(
             Submission.user_id == user_id,
-            Submission.status.in_(list(terminal)),
+            Submission.status.in_(list(TERMINAL_STATUSES)),
         )
         .order_by(Submission.updated_at.desc())
     )
@@ -546,8 +526,6 @@ async def reconcile_topic_titles(
 
 # ── Card formatting ────────────────────────────────────────────────
 
-_CARD_TERMINAL_STATUSES = frozenset({"published", "rejected", "cancelled"})
-
 # Headroom for the header lines that change with state ("Редактирует",
 # "Публикация", a different status label): the detach decision must not flip
 # when a lock is taken or the post is scheduled.
@@ -565,7 +543,7 @@ async def _resolve_card_lock_owner(
     it. Reading the lock here keeps the card and ``edit_locks`` in one source of
     truth.
     """
-    if submission.status in _CARD_TERMINAL_STATUSES:
+    if submission.status in TERMINAL_STATUSES:
         return None
 
     now = datetime.now(tz=ZoneInfo("UTC"))
@@ -885,7 +863,7 @@ async def post_submission_card(
         try:
             if len(media_list) == 1:
                 m = media_list[0]
-                send_fn = getattr(bot, MEDIA_SEND_FN.get(m.media_type, "send_document"))
+                send_fn = getattr(bot, send_method_name(m.media_type))
                 sent = await send_fn(
                     group_id,
                     m.file_id,
@@ -895,7 +873,7 @@ async def post_submission_card(
                 media_ids.append(sent.message_id)
             else:
                 group = [
-                    MEDIA_INPUT_CLS.get(item.media_type, InputMediaDocument)(media=item.file_id)
+                    input_media_class(item.media_type)(media=item.file_id)
                     for item in media_list
                 ]
                 sent_group = await bot.send_media_group(
@@ -1510,7 +1488,7 @@ async def _card_repair_for(
     detached = want or have
 
     text, kb = await _render_submission_card(bot, session, sub, detached=detached)
-    is_terminal = sub.status in _CARD_TERMINAL_STATUSES
+    is_terminal = sub.status in TERMINAL_STATUSES
     markup = None if is_terminal else kb
     description = sub.caption if detached else None
     target_hash = _card_render_hash(text, markup, description)

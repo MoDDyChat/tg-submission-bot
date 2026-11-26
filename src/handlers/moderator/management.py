@@ -4,7 +4,6 @@ import asyncio
 import html
 
 from aiogram import F, Router
-from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
@@ -53,7 +52,7 @@ from db.session import session_factory
 from utils.formatting import user_mention
 from utils.tags import parse_tag_group, split_tag_group
 
-from ._helpers import _delete_tracked_messages
+from ._helpers import _delete_tracked_messages, edit_or_send_tracked
 from .recover import recover_missing_posts
 
 logger = get_logger(__name__)
@@ -231,36 +230,16 @@ async def _render_management_message(
     *,
     message_id: int | None = None,
 ) -> int:
-    data = await state.get_data()
-    target_message_id = message_id or data.get("management_message_id")
-
-    if target_message_id is not None:
-        try:
-            await bot.edit_message_text(
-                text,
-                chat_id=chat_id,
-                message_id=target_message_id,
-                parse_mode="HTML",
-                reply_markup=reply_markup,
-            )
-            await state.update_data(management_message_id=target_message_id)
-            return target_message_id
-        except TelegramBadRequest as exc:
-            error_text = str(exc).lower()
-            if "message is not modified" in error_text:
-                await state.update_data(management_message_id=target_message_id)
-                return target_message_id
-            if "message to edit not found" not in error_text:
-                logger.warning("Не удалось обновить management message: %s", exc)
-
-    sent = await bot.send_message(
+    return await edit_or_send_tracked(
+        bot,
         chat_id,
+        state,
         text,
-        parse_mode="HTML",
-        reply_markup=reply_markup,
+        reply_markup,
+        state_key="management_message_id",
+        message_id=message_id,
+        warning="Не удалось обновить management message: %s",
     )
-    await state.update_data(management_message_id=sent.message_id)
-    return sent.message_id
 
 
 async def _render_home(
@@ -828,7 +807,7 @@ async def handle_recover(
                             bot, notify_session,
                             actor=actor,
                             action_text=msg.ADMIN_NOTIFY_RECOVER_USED.format(
-                                actor=admin_notifications.actor_display(actor),
+                                actor=user_mention(actor),
                             ),
                         )
             except asyncio.CancelledError:
@@ -963,7 +942,7 @@ async def handle_add_section_label_input(
         message.bot, session,
         actor=db_user,
         action_text=msg.ADMIN_NOTIFY_SECTION_CREATED.format(
-            actor=admin_notifications.actor_display(db_user),
+            actor=user_mention(db_user),
             label=html.escape(label),
         ),
     )
@@ -1064,7 +1043,7 @@ async def handle_edit_section_label_input(
         message.bot, session,
         actor=db_user,
         action_text=msg.ADMIN_NOTIFY_SECTION_UPDATED.format(
-            actor=admin_notifications.actor_display(db_user),
+            actor=user_mention(db_user),
             label=html.escape(label),
         ),
     )
@@ -1132,7 +1111,7 @@ async def handle_delete_section_confirm(
         callback.bot, session,
         actor=db_user,
         action_text=msg.ADMIN_NOTIFY_SECTION_DELETED.format(
-            actor=admin_notifications.actor_display(db_user),
+            actor=user_mention(db_user),
             label=html.escape(section_label),
         ),
     )
@@ -1259,7 +1238,7 @@ async def handle_add_preset_label_input(
         message.bot, session,
         actor=db_user,
         action_text=msg.ADMIN_NOTIFY_PRESET_CREATED.format(
-            actor=admin_notifications.actor_display(db_user),
+            actor=user_mention(db_user),
             label=html.escape(label),
             tag=html.escape(tag),
             section=html.escape(section.label),
@@ -1397,7 +1376,7 @@ async def handle_edit_label_input(
         message.bot, session,
         actor=db_user,
         action_text=msg.ADMIN_NOTIFY_PRESET_UPDATED.format(
-            actor=admin_notifications.actor_display(db_user),
+            actor=user_mention(db_user),
             label=html.escape(label),
             tag=html.escape(preset.tag),
             section=html.escape(section.label),
@@ -1547,7 +1526,7 @@ async def handle_edit_tag_input(
         message.bot, session,
         actor=db_user,
         action_text=msg.ADMIN_NOTIFY_PRESET_UPDATED.format(
-            actor=admin_notifications.actor_display(db_user),
+            actor=user_mention(db_user),
             label=html.escape(preset.label),
             tag=html.escape(tag),
             section=html.escape(section.label),
@@ -1625,7 +1604,7 @@ async def handle_delete_confirm(
         callback.bot, session,
         actor=db_user,
         action_text=msg.ADMIN_NOTIFY_PRESET_DELETED.format(
-            actor=admin_notifications.actor_display(db_user),
+            actor=user_mention(db_user),
             label=html.escape(preset_label),
             tag=html.escape(preset_tag),
             section=html.escape(section_label),
@@ -1676,7 +1655,7 @@ async def handle_unban_select(
         callback.bot, session,
         actor=db_user,
         action_text=msg.ADMIN_NOTIFY_USER_UNBANNED.format(
-            actor=admin_notifications.actor_display(db_user),
+            actor=user_mention(db_user),
             user=target_display,
         ),
     )

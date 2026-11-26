@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -42,9 +43,9 @@ async def test_finalize_media_group_sorts_messages_and_warns_about_extra_caption
         media_group_id=group_id,
         bot=first.bot,
     )
-    submission_intake._media_group_buffers[group_id] = [second, first]
-    submission_intake._media_group_locks[group_id] = asyncio.Lock()
-    submission_intake._media_group_timestamps[group_id] = submission_intake.time.monotonic()
+    submission_intake.intake_albums.messages[group_id] = [second, first]
+    submission_intake.intake_albums.locks[group_id] = asyncio.Lock()
+    submission_intake.intake_albums.timestamps[group_id] = time.monotonic()
 
     sub = make_submission(sub_id=42, user=db_user, caption="Главная подпись")
     sub_full = make_submission(sub_id=42, user=db_user, caption="Главная подпись", media=[make_media(), make_media(media_id=2, sort_order=1)])
@@ -78,9 +79,9 @@ async def test_finalize_media_group_rejects_too_long_caption(monkeypatch) -> Non
         photo=make_photo_sizes(("f1", "u1")),
         media_group_id=group_id,
     )
-    submission_intake._media_group_buffers[group_id] = [message]
-    submission_intake._media_group_locks[group_id] = asyncio.Lock()
-    submission_intake._media_group_timestamps[group_id] = submission_intake.time.monotonic()
+    submission_intake.intake_albums.messages[group_id] = [message]
+    submission_intake.intake_albums.locks[group_id] = asyncio.Lock()
+    submission_intake.intake_albums.timestamps[group_id] = time.monotonic()
 
     create_submission = AsyncMock()
     monkeypatch.setattr(submission_intake.asyncio, "sleep", _no_sleep)
@@ -103,6 +104,11 @@ async def test_handle_media_group_banned_user_gets_one_reply_per_group() -> None
 
     first.answer.assert_awaited_once()
     second.answer.assert_not_awaited()
+    # Banned groups are tracked only to suppress the duplicate reply; nothing is
+    # submitted, so the buffer stays empty.
+    assert "g1" in submission_intake.intake_albums.messages
+    assert submission_intake.intake_albums.messages["g1"] == []
+    assert "g1" in submission_intake.intake_albums.timestamps
 
 
 async def test_handle_single_media_blocks_banned_user() -> None:
@@ -111,7 +117,20 @@ async def test_handle_single_media_blocks_banned_user() -> None:
 
     await viewer.handle_single_media(message, AsyncMock(), db_user)
 
-    message.answer.assert_awaited_once()
+    message.answer.assert_awaited_once_with(
+        msg.YOU_ARE_BANNED.format(reason="Причина"), parse_mode="HTML"
+    )
+
+
+async def test_handle_text_submission_blocks_banned_user() -> None:
+    message = make_message(text="Текст")
+    db_user = make_user(is_banned=True)
+
+    await viewer.handle_text_submission(message, AsyncMock(), db_user)
+
+    message.answer.assert_awaited_once_with(
+        msg.YOU_ARE_BANNED.format(reason="Не указана"), parse_mode="HTML"
+    )
 
 
 async def test_handle_single_media_rejects_unsupported_type(monkeypatch) -> None:

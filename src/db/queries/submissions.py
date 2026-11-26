@@ -7,7 +7,7 @@ from sqlalchemy import distinct, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from db.models import Submission
+from db.models import Submission, TERMINAL_STATUSES
 
 
 async def create_submission(
@@ -45,11 +45,10 @@ async def get_submission_with_user(
 
 async def get_active_submissions(session: AsyncSession) -> list[Submission]:
     """All submissions with non-terminal status (pending, scheduled)."""
-    terminal = ("published", "rejected", "cancelled")
     stmt = (
         select(Submission)
         .options(selectinload(Submission.user), selectinload(Submission.media))
-        .where(Submission.status.notin_(terminal))
+        .where(Submission.status.notin_(list(TERMINAL_STATUSES)))
         .order_by(Submission.created_at.asc())
     )
     result = await session.execute(stmt)
@@ -65,12 +64,11 @@ async def list_active_submissions_without_card(
     пост. Основная защита от гонки с intake — in-flight guard; ``min_age`` остаётся
     вторым рубежом на случай, когда intake оборвался вместе с процессом.
     """
-    terminal = ("published", "rejected", "cancelled")
     stmt = (
         select(Submission)
         .options(selectinload(Submission.user), selectinload(Submission.media))
         .where(
-            Submission.status.notin_(terminal),
+            Submission.status.notin_(list(TERMINAL_STATUSES)),
             Submission.topic_card_message_id.is_(None),
             Submission.created_at < func.now() - min_age,
         )

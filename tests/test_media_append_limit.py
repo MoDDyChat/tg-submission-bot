@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import core.messages as messages
 from handlers.moderator import media
+from services import edit_lock
 from services.media_append import AppendResult
 from tests.helpers import (
     FakeSessionFactory,
@@ -129,9 +130,9 @@ async def test_finalize_append_too_many_answers_without_commit() -> None:
     sf = FakeSessionFactory(session)
     sub = make_submission(sub_id=sub_id, media=_photos(10, submission_id=sub_id))
 
-    m._append_buffers[group_id] = [first]
-    m._append_locks[group_id] = asyncio.Lock()
-    m._append_timestamps[group_id] = time.monotonic()
+    m.append_albums.messages[group_id] = [first]
+    m.append_albums.locks[group_id] = asyncio.Lock()
+    m.append_albums.timestamps[group_id] = time.monotonic()
     m._append_sub_ids[group_id] = sub_id
     m._append_done[group_id] = asyncio.Event()
 
@@ -167,7 +168,7 @@ async def test_single_media_too_many_responds_and_skips_commit(monkeypatch) -> N
     sub = make_submission(sub_id=5, status="pending", media=_photos(10, submission_id=5))
     message = make_message(photo=make_photo_sizes(("fid", "fuid")))
 
-    monkeypatch.setattr(media.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(media, "get_submission_with_user", AsyncMock(return_value=sub))
     monkeypatch.setattr(media, "extract_media_info", lambda m: ("fid", "fuid", "photo"))
     append_mock = AsyncMock(return_value=(AppendResult.TOO_MANY_ITEMS, 0))
@@ -222,11 +223,11 @@ async def test_single_and_album_append_do_not_exceed_limit(monkeypatch) -> None:
             )
         )
 
-    monkeypatch.setattr(m, "_WAIT", 0)
+    monkeypatch.setattr(m.append_albums, "wait", 0)
     monkeypatch.setattr(m, "add_media", fake_add_media)
     monkeypatch.setattr(m, "get_submission_with_user", fake_get_submission)
     monkeypatch.setattr(media, "get_submission_with_user", fake_get_submission)
-    monkeypatch.setattr(media.edit_lock, "extend_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(edit_lock, "extend_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(
         "services.edit_lock.get_active_lock",
         AsyncMock(return_value=MagicMock(moderator_id=7)),
@@ -239,9 +240,9 @@ async def test_single_and_album_append_do_not_exceed_limit(monkeypatch) -> None:
                      photo=make_photo_sizes((f"afid{i}", f"afuid{i}")))
         for i in range(2)
     ]
-    m._append_buffers[group_id] = album
-    m._append_locks[group_id] = asyncio.Lock()
-    m._append_timestamps[group_id] = time.monotonic()
+    m.append_albums.messages[group_id] = album
+    m.append_albums.locks[group_id] = asyncio.Lock()
+    m.append_albums.timestamps[group_id] = time.monotonic()
     m._append_sub_ids[group_id] = sub_id
     m._append_done[group_id] = asyncio.Event()
 

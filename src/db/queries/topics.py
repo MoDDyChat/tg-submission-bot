@@ -8,9 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import func
 from sqlalchemy.orm import selectinload
 
-from db.models import Submission, UserTopic
-
-_TERMINAL_STATUSES = ("published", "rejected", "cancelled")
+from db.models import Submission, TERMINAL_STATUSES, UserTopic
 
 
 async def get_user_topic(
@@ -293,7 +291,7 @@ async def list_cards_for_reconcile(
         .where(
             Submission.topic_card_message_id.isnot(None),
             or_(
-                Submission.status.notin_(_TERMINAL_STATUSES),
+                Submission.status.notin_(list(TERMINAL_STATUSES)),
                 Submission.updated_at >= stale_terminal_cutoff,
             ),
         )
