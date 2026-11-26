@@ -20,6 +20,19 @@ os.environ.setdefault("TIMEZONE", "Europe/Moscow")
 os.environ.setdefault("ADMIN_IDS", "")
 
 
+def pytest_xdist_auto_num_workers(config):
+    """Run a handful of explicitly named test files in-process.
+
+    `-n auto` comes from the project config so the full suite uses every core,
+    but starting workers costs more than it saves for the one or two files a
+    developer or a pipeline phase names on the command line.
+    """
+    args = [a.split("::", 1)[0] for a in config.args]
+    if args and len(args) <= 3 and all(a.endswith(".py") for a in args):
+        return 0
+    return None
+
+
 @pytest.fixture(autouse=True)
 def _reset_runtime_state() -> None:
     yield
