@@ -16,15 +16,13 @@ async def get_or_create_user(
     telegram_id: int,
     username: str | None,
     full_name: str,
-    is_admin: bool = False,
 ) -> tuple[User, bool]:
     """Upsert user. Returns ``(user, is_new)``.
 
     On conflict only ``username``/``full_name`` are refreshed —
     ``is_admin``/``is_moderator`` are deliberately NOT touched: those flags are
     owned by ``bootstrap_roles()`` at startup and by the roles service at
-    runtime, the DB is the source of truth rather than the config. The
-    ``is_admin`` parameter applies on the INSERT path only (fresh rows).
+    runtime, the DB is the source of truth rather than the config.
 
     ``is_new`` is derived from ``xmax = 0``: PostgreSQL sets xmax to 0 for
     freshly inserted rows and to the updating transaction XID for updated ones,
@@ -36,7 +34,6 @@ async def get_or_create_user(
             telegram_id=telegram_id,
             username=username,
             full_name=full_name,
-            is_admin=is_admin,
         )
         .on_conflict_do_update(
             index_elements=[User.telegram_id],

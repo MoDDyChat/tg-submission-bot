@@ -1,7 +1,7 @@
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, PostgresDsn, computed_field, field_validator, model_validator
+from pydantic import BaseModel, PostgresDsn, field_validator, model_validator
 from pydantic_settings import BaseSettings, EnvSettingsSource, PydanticBaseSettingsSource, SettingsConfigDict
 
 
@@ -84,12 +84,6 @@ class Config(BaseSettings):
     # Вырезать из caption «голые» строки, целиком состоящие из хэштегов
     # (TAG_PARSING_STRIP_FROM_CAPTION=true)
     tag_parsing_strip_from_caption: bool = False
-
-    @computed_field  # type: ignore[prop-decorator]
-    @property
-    def moderator_id(self) -> int:
-        """Первый ID модератора — для обратной совместимости."""
-        return self.moderator_ids[0]
 
     @field_validator("moderator_ids", mode="before")
     @classmethod

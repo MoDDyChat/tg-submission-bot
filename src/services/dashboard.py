@@ -51,7 +51,6 @@ logger = get_logger(__name__)
 
 _DASHBOARD_KEY = "general:stats"
 _MAX_LOCK_LINES = 20  # cap on rendered lock lines, to stay clear of the 4096-char message limit
-_MIN_RENDER_INTERVAL = 60  # seconds between re-renders
 _FORCE_RENDER_INTERVAL = 300  # forced self-heal, even if not dirty
 _dirty: bool = False
 _last_render_at: float = 0.0  # loop.time()

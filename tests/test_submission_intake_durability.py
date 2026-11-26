@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 from aiogram.exceptions import TelegramRetryAfter
 import pytest
@@ -59,11 +59,11 @@ def _patch_intake(monkeypatch, trace: list[str], sub, *, sub_full=None):
         mock.side_effect = _tracer(name, results.get(name))
         monkeypatch.setattr(submission_intake.topics, name, mock)
 
-    render_queue = AsyncMock()
-    monkeypatch.setattr(submission_intake, "_render_queue", render_queue)
+    render_queue = Mock()
+    monkeypatch.setattr(submission_intake, "request_queue_render", render_queue)
     monkeypatch.setattr(submission_intake, "request_dashboard", lambda: None)
     monkeypatch.setattr(submission_intake, "request_author_card", lambda user_id: None)
-    mocks["_render_queue"] = render_queue
+    mocks["request_queue_render"] = render_queue
     return mocks
 
 
@@ -79,13 +79,14 @@ async def test_submit_single_media_commits_before_any_telegram_call(monkeypatch)
     message = make_message(photo=make_photo_sizes(("f1", "u1")))
     message.answer = _tracing_answer(trace)
     db_user = make_user()
-    _patch_intake(monkeypatch, trace, make_submission(sub_id=9, user=db_user))
+    mocks = _patch_intake(monkeypatch, trace, make_submission(sub_id=9, user=db_user))
 
     await submission_intake.submit_single_media(message, session, db_user)
 
     assert trace[0] == "commit"
     assert trace.index("commit") < trace.index("answer")
     assert trace.index("commit") < trace.index("post_submission_card")
+    mocks["request_queue_render"].assert_called_once()
 
 
 async def test_submit_text_commits_before_any_telegram_call(monkeypatch) -> None:

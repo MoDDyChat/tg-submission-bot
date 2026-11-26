@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from handlers.moderator import recover
 from services import submission_intake
@@ -53,7 +53,7 @@ async def test_intake_guard_covers_telegram_region_and_is_cleared_after_commit(m
         commit_or_delete_delivered,
     )
     monkeypatch.setattr(submission_intake.topics, "request_topic_title_sync", AsyncMock())
-    monkeypatch.setattr(submission_intake, "_render_queue", AsyncMock())
+    monkeypatch.setattr(submission_intake, "request_queue_render", Mock())
     monkeypatch.setattr(submission_intake, "request_dashboard", lambda: None)
     monkeypatch.setattr(submission_intake, "request_author_card", lambda _user_id: None)
     monkeypatch.setattr(recover, "get_submission_with_user", AsyncMock(return_value=sub))

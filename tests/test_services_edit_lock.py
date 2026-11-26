@@ -58,32 +58,6 @@ async def test_get_active_lock_returns_lock_when_exists() -> None:
     assert result is lock
 
 
-# ── list_expired_locks ─────────────────────────────────────────────
-
-async def test_list_expired_locks_returns_empty_when_none() -> None:
-    mock_result = MagicMock()
-    mock_result.scalars.return_value.all.return_value = []
-    session = AsyncMock()
-    session.execute.return_value = mock_result
-
-    result = await edit_lock.list_expired_locks(session)
-
-    assert result == []
-
-
-async def test_list_expired_locks_returns_expired_rows() -> None:
-    lock1 = _make_lock(resource_id="1", expired=True)
-    lock2 = _make_lock(resource_id="2", expired=True)
-    mock_result = MagicMock()
-    mock_result.scalars.return_value.all.return_value = [lock1, lock2]
-    session = AsyncMock()
-    session.execute.return_value = mock_result
-
-    result = await edit_lock.list_expired_locks(session)
-
-    assert len(result) == 2
-
-
 # ── release_lock ───────────────────────────────────────────────────
 
 async def test_release_lock_returns_true_on_success() -> None:
@@ -135,33 +109,6 @@ async def test_extend_lock_returns_false_when_no_match() -> None:
     )
 
     assert result is False
-
-
-# ── force_release_lock ─────────────────────────────────────────────
-
-async def test_force_release_lock_returns_owner_id() -> None:
-    session = AsyncMock()
-    mock_row = MagicMock()
-    mock_row.__getitem__ = MagicMock(return_value=7)
-    mock_result = MagicMock()
-    mock_result.fetchone.return_value = mock_row
-    session.execute.return_value = mock_result
-
-    result = await edit_lock.force_release_lock(session, "submission", "1")
-
-    assert result == 7
-    session.flush.assert_awaited_once()
-
-
-async def test_force_release_lock_returns_none_when_no_lock() -> None:
-    mock_result = MagicMock()
-    mock_result.fetchone.return_value = None
-    session = AsyncMock()
-    session.execute.return_value = mock_result
-
-    result = await edit_lock.force_release_lock(session, "submission", "999")
-
-    assert result is None
 
 
 # ── cleanup_expired_locks ──────────────────────────────────────────

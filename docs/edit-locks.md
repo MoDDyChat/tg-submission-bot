@@ -58,11 +58,6 @@ release_lock(resource_type, resource_id, moderator_id) -> None
 Releases the lock. Only if `moderator_id` matches; leaves other moderators' locks untouched.
 
 ```python
-force_release_lock(resource_type, resource_id) -> None
-```
-Forcibly removes any lock (regardless of `moderator_id`). Used for administrative reset.
-
-```python
 cleanup_edit_locks_job(session) -> None
 ```
 APScheduler job: deletes all records with `expires_at < NOW()`. Runs periodically. The deletion is committed **before** iterating over Telegram: each submission lock's card is then updated afterward, in its own short per-lock session, so the network call doesn't hold a transaction open with the write (see `docs/architecture.md`).

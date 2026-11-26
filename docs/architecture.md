@@ -65,7 +65,7 @@ tg-submission-bot/
     │   ├── queries/                # CRUD operations package (SQLAlchemy async)
     │   │   ├── __init__.py         # Re-exports public functions
     │   │   ├── submissions.py      # Submission CRUD
-    │   │   ├── submission_media.py # add_media, delete_media, get_media
+    │   │   ├── submission_media.py # add_media, delete_media_unless_last, get_submission_media
     │   │   ├── publications.py     # Publication CRUD
     │   │   ├── tag_presets.py      # CRUD for tag preset sections/entries
     │   │   ├── users.py            # upsert_user, ban/unban
@@ -124,8 +124,7 @@ tg-submission-bot/
     │   └── dashboard.py          # Pinned General-topic message: stats + legend + commands; own coalesced render job
     │
     ├── filters/
-    │   ├── is_moderator.py    # IsModerator: checks event.from_user.id in config.moderator_ids
-    │   └── is_admin.py        # IsAdmin: checks event.from_user.id in config.admin_ids
+    │   └── is_moderator.py    # IsModerator: passes when db_user.is_moderator (DB flag)
     │
     └── utils/
         ├── media.py           # extract_media_info() — file_id/type from Message
@@ -239,7 +238,6 @@ from core.config import config
 config.bot.token              # BOT_TOKEN
 config.db.url                 # postgresql+asyncpg://... (for SQLAlchemy async)
 config.moderator_ids              # list[int] — all moderator IDs
-config.moderator_id               # int — first ID (backward compat)
 config.redis_url                  # str | None — Redis URL for FSM Storage
 config.proxy_url                  # str | None — proxy for the Telegram API
 config.channel_id

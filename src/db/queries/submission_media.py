@@ -38,18 +38,6 @@ async def get_submission_media(
     return list(result.scalars().all())
 
 
-async def delete_media(session: AsyncSession, media_id: int, submission_id: int) -> bool:
-    """Delete one media row scoped to its submission. Returns True if a row was deleted."""
-    stmt = (
-        delete(SubmissionMedia)
-        .where(SubmissionMedia.id == media_id)
-        .where(SubmissionMedia.submission_id == submission_id)
-    )
-    result = await session.execute(stmt)
-    await session.flush()
-    return result.rowcount > 0
-
-
 async def delete_media_unless_last(
     session: AsyncSession, media_id: int, submission_id: int
 ) -> bool:

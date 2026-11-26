@@ -132,28 +132,6 @@ async def release_lock(
     return (result.rowcount or 0) > 0
 
 
-async def force_release_lock(
-    session: AsyncSession,
-    resource_type: str,
-    resource_id: str,
-) -> int | None:
-    """Delete a lock regardless of who owns it (admin/cleanup).
-
-    Uses a single ``DELETE ... RETURNING`` to avoid a SELECT+DELETE race.
-
-    Returns the ``moderator_id`` of the previous owner, or ``None`` if no lock existed.
-    """
-    stmt = text("""
-        DELETE FROM edit_locks
-        WHERE resource_type = :rt AND resource_id = :rid
-        RETURNING moderator_id
-    """)
-    result = await session.execute(stmt, {"rt": resource_type, "rid": resource_id})
-    row = result.fetchone()
-    await session.flush()
-    return row[0] if row is not None else None
-
-
 async def get_active_lock(
     session: AsyncSession,
     resource_type: str,
@@ -168,14 +146,6 @@ async def get_active_lock(
     )
     result = await session.execute(stmt)
     return result.scalar_one_or_none()
-
-
-async def list_expired_locks(session: AsyncSession) -> list[EditLock]:
-    """Return all locks whose TTL has elapsed."""
-    now = datetime.now(tz=timezone.utc)
-    stmt = select(EditLock).where(EditLock.expires_at <= now)
-    result = await session.execute(stmt)
-    return list(result.scalars().all())
 
 
 async def release_moderator_locks(

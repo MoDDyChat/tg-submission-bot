@@ -1,7 +1,7 @@
 """Submission-related DB queries."""
 
 from collections.abc import Collection
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from sqlalchemy import distinct, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,12 +25,8 @@ async def create_submission(
     return sub
 
 
-async def get_submission(
-    session: AsyncSession, sub_id: int, *, with_media: bool = False
-) -> Submission | None:
+async def get_submission(session: AsyncSession, sub_id: int) -> Submission | None:
     stmt = select(Submission).where(Submission.id == sub_id)
-    if with_media:
-        stmt = stmt.options(selectinload(Submission.media))
     result = await session.execute(stmt)
     return result.scalar_one_or_none()
 
@@ -165,16 +161,5 @@ async def count_distinct_authors(session: AsyncSession, status: str | None = Non
     stmt = select(func.count(distinct(Submission.user_id)))
     if status is not None:
         stmt = stmt.where(Submission.status == status)
-    result = await session.execute(stmt)
-    return result.scalar_one()
-
-
-async def count_recent_rejections(session: AsyncSession, since: datetime) -> int:
-    """Count submissions rejected at or after *since*."""
-    stmt = (
-        select(func.count())
-        .select_from(Submission)
-        .where(Submission.status == "rejected", Submission.updated_at >= since)
-    )
     result = await session.execute(stmt)
     return result.scalar_one()

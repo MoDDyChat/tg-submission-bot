@@ -46,13 +46,6 @@ def test_admins_only_config_is_valid() -> None:
     cfg = _build(admin_ids=[555])
 
     assert cfg.moderator_ids == [555]
-    assert cfg.moderator_id == 555
-
-
-def test_moderator_id_keeps_the_first_explicit_moderator() -> None:
-    cfg = _build(moderator_ids=[111, 222], admin_ids=[999])
-
-    assert cfg.moderator_id == 111
 
 
 def test_config_without_any_ids_is_rejected() -> None:

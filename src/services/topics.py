@@ -80,9 +80,6 @@ MEDIA_INPUT_CLS = {
     "document": InputMediaDocument,
 }
 
-# Status priority for topic title (lower index = higher priority among active)
-_ACTIVE_STATUS_PRIORITY = ["editing", "pending", "scheduled"]
-
 # Hint substrings returned by Telegram when a forum topic is closed
 _TOPIC_CLOSED_HINTS = ("topic_closed", "topic was closed")
 

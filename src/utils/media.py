@@ -18,10 +18,6 @@ def extract_media_info(message: Message) -> tuple[str, str, str] | None:
     return None
 
 
-def has_supported_media(message: Message) -> bool:
-    return extract_media_info(message) is not None
-
-
 def validate_media_group_composition(media_types: list[str]) -> bool:
     """True if these media types can coexist in one submission/Telegram group.
 

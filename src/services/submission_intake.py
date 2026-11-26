@@ -33,10 +33,6 @@ from utils.html_entities import get_html_caption, get_html_text
 from utils.media import extract_media_info
 from utils.tags import MAX_TEXT_CAPTION, compose_caption, strip_html_for_length, validate_caption_length
 
-# Kept as a compatibility seam for existing intake tests; new code uses the
-# synchronous dirty-marker above so it never performs queue IO inline.
-_render_queue = request_queue_render
-
 logger = get_logger(__name__)
 
 _media_group_buffers: dict[str, list[Message]] = {}
@@ -62,11 +58,6 @@ def reset_media_group_buffers() -> None:
 def is_intake_in_flight(sub_id: int) -> bool:
     """Идёт ли прямо сейчас размещение карточки этого поста в теме."""
     return sub_id in _intake_in_flight
-
-
-def reset_intake_in_flight() -> None:
-    """Сбросить guard между тестами (module-level состояние переживает тест)."""
-    _intake_in_flight.clear()
 
 
 async def wait_for_pending_groups(timeout: float = 30.0) -> None:

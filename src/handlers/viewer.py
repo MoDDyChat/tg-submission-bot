@@ -26,19 +26,14 @@ from services.submission_intake import (
     _media_group_timestamps,
     _MEDIA_GROUP_WAIT,
     buffer_media_group_message,
-    reset_media_group_buffers,
     submit_single_media,
     submit_text,
-    wait_for_pending_groups,
 )
 from services.topics_queue import request_queue_render
 
 logger = get_logger(__name__)
 
 router = Router()
-
-# Re-export for backward compatibility (bot.py, tests)
-__all__ = ["reset_media_group_buffers", "wait_for_pending_groups"]
 
 
 @router.message(F.media_group_id, F.photo | F.video | F.animation | F.document, ~IsModerator())

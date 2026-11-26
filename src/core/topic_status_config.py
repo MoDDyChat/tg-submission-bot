@@ -66,9 +66,6 @@ class TopicStatusConfig:
             TopicStatusStyle(label=status_key.upper()),
         )
 
-    def all_status_keys(self) -> list[str]:
-        return list(self._styles.keys())
-
 
 def _load(path: str | Path | None = None) -> TopicStatusConfig:
     """Load config from *path* (JSON file), falling back to built-in defaults.

@@ -9,6 +9,7 @@ from core.topic_status_config import (
     VALID_ICON_COLORS,
     TopicStatusConfig,
     TopicStatusStyle,
+    _DEFAULTS,
     _load,
     get_style,
 )
@@ -46,10 +47,6 @@ class TestTopicStatusConfig:
         s = cfg.get_style("nonexistent")
         assert s.label == "NONEXISTENT"
         assert s.icon_color is None
-
-    def test_all_status_keys(self) -> None:
-        cfg = self._make({"a": {"label": "A"}, "b": {"label": "B"}})
-        assert set(cfg.all_status_keys()) == {"a", "b"}
 
 
 class TestLoad:
@@ -108,7 +105,7 @@ class TestGetStyle:
     def test_valid_icon_colors_palette(self) -> None:
         # All default styles should use valid palette colors or None
         cfg = _load(path=None)
-        for key in cfg.all_status_keys():
+        for key in _DEFAULTS:
             s = cfg.get_style(key)
             if s.icon_color is not None:
                 assert s.icon_color in VALID_ICON_COLORS, (
@@ -128,8 +125,6 @@ class TestPaletteValidatorAndDeepMerge:
     def test_partial_override_preserves_default_icon_color(self, tmp_path: Path) -> None:
         """Overriding only `label` should keep the default icon_color and icon_custom_emoji_id."""
         # Find a default status that has an icon_color set
-        from core.topic_status_config import _DEFAULTS
-
         status_key, defaults = next(
             (k, v) for k, v in _DEFAULTS.items() if v.get("icon_color") is not None
         )

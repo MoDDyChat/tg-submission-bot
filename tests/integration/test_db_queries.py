@@ -40,8 +40,8 @@ from db.queries import (
     list_tag_presets_grouped,
     mark_publication_dead,
     mark_published,
+    reschedule_publication,
     unban_user,
-    update_publication_time,
     update_submission_caption,
     update_submission_status,
     update_submission_tags,
@@ -311,7 +311,12 @@ async def test_publication_queries_and_active_submission_filters(db_session) -> 
     assert by_submission.id == publication.id
 
     new_publish_at = publish_at + timedelta(hours=2)
-    await update_publication_time(db_session, publication.id, new_publish_at)
+    assert await reschedule_publication(
+        db_session,
+        publication.id,
+        old_publish_at=publish_at,
+        new_publish_at=new_publish_at,
+    )
     await mark_published(db_session, publication.id, channel_message_id=99, channel_message_ids=[99, 100])
     await db_session.commit()
 
@@ -415,15 +420,16 @@ async def test_mark_publication_dead_is_idempotent(db_session) -> None:
 
 
 @pytest.mark.asyncio
-async def test_update_publication_time_revives_dead_publication(db_session) -> None:
+async def test_reschedule_publication_revives_dead_publication(db_session) -> None:
     user, _ = await get_or_create_user(db_session, 780, "author", "Author")
     submission = await create_submission(db_session, user.id, "Scheduled")
     await update_submission_status(db_session, submission.id, "scheduled")
+    old_publish_at = datetime.now(timezone.utc) + timedelta(hours=25)
     publication = await create_publication(
         db_session,
         submission.id,
         "Edited",
-        datetime.now(timezone.utc) + timedelta(hours=25),
+        old_publish_at,
     )
     await db_session.commit()
 
@@ -432,7 +438,12 @@ async def test_update_publication_time_revives_dead_publication(db_session) -> N
     assert (await get_publication(db_session, publication.id)).dead_at is not None
 
     new_publish_at = datetime.now(timezone.utc) + timedelta(hours=2)
-    await update_publication_time(db_session, publication.id, new_publish_at)
+    assert await reschedule_publication(
+        db_session,
+        publication.id,
+        old_publish_at=old_publish_at,
+        new_publish_at=new_publish_at,
+    )
     await db_session.commit()
 
     refreshed = await get_publication(db_session, publication.id)

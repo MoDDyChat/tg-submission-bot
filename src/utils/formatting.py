@@ -33,14 +33,6 @@ _BLANK_CODEPOINTS = frozenset({0x115F, 0x1160, 0x2800, 0x3164, 0xFFA0})
 
 _WHITESPACE_RUN = re.compile(r"\s+")
 
-HASHTAG_MAP: dict[str, str] = {
-    "pending":    "#ожидает",
-    "scheduled":  "#запланировано",
-    "published":  "#опубликовано",
-    "rejected":   "#отклонено",
-    "cancelled":  "#отменено",
-}
-
 
 def user_mention(user: User) -> str:
     """Return an HTML-safe mention string for a user.

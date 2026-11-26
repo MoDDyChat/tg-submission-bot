@@ -57,7 +57,7 @@ async def test_finalize_media_group_sorts_messages_and_warns_about_extra_caption
     monkeypatch.setattr(submission_intake.topics, "ensure_user_topic", AsyncMock(return_value=42))
     monkeypatch.setattr(submission_intake.topics, "post_submission_card", AsyncMock(return_value=([], 1)))
     monkeypatch.setattr(submission_intake.topics, "request_topic_title_sync", AsyncMock())
-    monkeypatch.setattr(submission_intake, "_render_queue", AsyncMock())
+    monkeypatch.setattr(submission_intake, "request_queue_render", Mock())
 
     await submission_intake._finalize_media_group(group_id, factory, db_user)
 
@@ -136,7 +136,7 @@ async def test_handle_single_media_creates_submission_and_notifies_moderator(mon
     monkeypatch.setattr(submission_intake.topics, "ensure_user_topic", AsyncMock(return_value=42))
     monkeypatch.setattr(submission_intake.topics, "post_submission_card", AsyncMock(return_value=([], 1)))
     monkeypatch.setattr(submission_intake.topics, "request_topic_title_sync", AsyncMock())
-    monkeypatch.setattr(submission_intake, "_render_queue", AsyncMock())
+    monkeypatch.setattr(submission_intake, "request_queue_render", Mock())
 
     await viewer.handle_single_media(message, session, db_user)
 

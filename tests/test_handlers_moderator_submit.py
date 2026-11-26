@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import core.messages as msg
 from handlers.moderator import management, submit
@@ -50,7 +50,8 @@ async def test_moderator_submit_single_media_creates_submission(monkeypatch) -> 
     monkeypatch.setattr(submission_intake.topics, "ensure_user_topic", AsyncMock(return_value=42))
     monkeypatch.setattr(submission_intake.topics, "post_submission_card", AsyncMock(return_value=([], 1)))
     monkeypatch.setattr(submission_intake.topics, "request_topic_title_sync", AsyncMock())
-    monkeypatch.setattr(submission_intake, "_render_queue", AsyncMock())
+    render_queue = Mock()
+    monkeypatch.setattr(submission_intake, "request_queue_render", render_queue)
 
     await submit.handle_moderator_single_media(message, session, db_user)
 
@@ -58,6 +59,7 @@ async def test_moderator_submit_single_media_creates_submission(monkeypatch) -> 
     call_kwargs = submission_intake.create_submission.await_args.kwargs
     assert call_kwargs["user_id"] == db_user.id
     add_media_mock.assert_awaited_once()
+    render_queue.assert_called_once()
     message.answer.assert_awaited_once()
     assert msg.SUBMISSION_ACCEPTED.format(sub_id=11) in message.answer.await_args.args[0]
 
@@ -76,7 +78,7 @@ async def test_moderator_submit_text_creates_submission(monkeypatch) -> None:
     monkeypatch.setattr(submission_intake.topics, "ensure_user_topic", AsyncMock(return_value=42))
     monkeypatch.setattr(submission_intake.topics, "post_submission_card", AsyncMock(return_value=([], 1)))
     monkeypatch.setattr(submission_intake.topics, "request_topic_title_sync", AsyncMock())
-    monkeypatch.setattr(submission_intake, "_render_queue", AsyncMock())
+    monkeypatch.setattr(submission_intake, "request_queue_render", Mock())
 
     await submit.handle_moderator_text(message, session, db_user)
 
@@ -99,7 +101,7 @@ async def test_submit_mode_state_not_cleared_after_single_media(monkeypatch) -> 
     monkeypatch.setattr(submission_intake, "create_submission", AsyncMock(return_value=sub))
     monkeypatch.setattr(submission_intake, "add_media", AsyncMock())
     monkeypatch.setattr(submission_intake, "get_submission_with_user", AsyncMock(return_value=None))
-    monkeypatch.setattr(submission_intake, "_render_queue", AsyncMock())
+    monkeypatch.setattr(submission_intake, "request_queue_render", Mock())
 
     state = FakeState({"sub_id": None})
     await state.set_state(ModeratorReview.submitting_post)

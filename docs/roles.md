@@ -68,6 +68,5 @@ Every role change is committed by the caller, then DMs all admins and best-effor
 | Filter | File | Logic |
 |--------|------|--------|
 | `IsModerator` | `filters/is_moderator.py` | `db_user.is_moderator == True` |
-| `IsAdmin` | `filters/is_admin.py` | `db_user.is_admin == True` |
 
-Both filters receive the `db_user` row injected by `AuthMiddleware` (`middlewares/auth.py`) — the flags come from the DB, never from the config lists. The moderator router (`handlers/moderator/__init__.py`) applies `IsModerator` at the router level, so all of its handlers automatically see only moderators. `IsAdmin` is applied selectively inside individual handlers (the Recover button, the roster UI).
+The filter receives the `db_user` row injected by `AuthMiddleware` (`middlewares/auth.py`) — the flag comes from the DB, never from the config lists. The moderator router (`handlers/moderator/__init__.py`) applies `IsModerator` at the router level, so all of its handlers automatically see only moderators. Admin rights have no dedicated filter: admin-only handlers check `db_user.is_admin` inline (the Recover button, the roster UI).

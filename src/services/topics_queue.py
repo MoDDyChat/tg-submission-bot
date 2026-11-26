@@ -122,7 +122,7 @@ async def _build_queue_lines(session: AsyncSession) -> list[str]:
         select(Submission)
         .where(Submission.status.in_(["pending", "scheduled"]))
         .order_by(Submission.created_at.asc())
-        .options(selectinload(Submission.user), selectinload(Submission.media))
+        .options(selectinload(Submission.user))
     )
     submissions = list(result.scalars().all())
 

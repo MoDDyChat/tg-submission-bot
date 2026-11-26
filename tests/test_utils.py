@@ -97,7 +97,6 @@ def test_extract_media_info_returns_none_for_unsupported_message() -> None:
     message = SimpleNamespace(photo=None, video=None, animation=None, document=None)
 
     assert media.extract_media_info(message) is None
-    assert media.has_supported_media(message) is False
 
 
 def test_get_html_caption_escapes_plain_caption() -> None:

@@ -104,18 +104,6 @@ async def list_dead_publications(session: AsyncSession) -> list[Publication]:
     return list(result.scalars().all())
 
 
-async def update_publication_time(
-    session: AsyncSession, pub_id: int, publish_at: datetime
-) -> None:
-    stmt = (
-        update(Publication)
-        .where(Publication.id == pub_id)
-        .values(publish_at=publish_at, dead_at=None, updated_at=func.now())
-    )
-    await session.execute(stmt)
-    await session.flush()
-
-
 async def reschedule_publication(
     session: AsyncSession,
     pub_id: int,
