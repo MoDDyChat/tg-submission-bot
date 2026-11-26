@@ -16,7 +16,7 @@
 | is_moderator | BOOLEAN NOT NULL DEFAULT false | Moderator flag |
 | is_admin | BOOLEAN NOT NULL DEFAULT false | Admin flag (subset of moderators) |
 | is_banned | BOOLEAN NOT NULL DEFAULT false | Whether the user is banned |
-| ban_reason | TEXT | Ban reason (nullable) |
+| ban_reason | TEXT | Ban reason, stored as plain text (nullable). Legacy rows written as HTML are not migrated — every display escapes the value once via `html.escape` |
 | moderator_note | TEXT | Moderator's private note about the author, shown on the author card (nullable) |
 | created_at | TIMESTAMPTZ NOT NULL DEFAULT NOW() | |
 | updated_at | TIMESTAMPTZ NOT NULL DEFAULT NOW() | Updated automatically via onupdate |

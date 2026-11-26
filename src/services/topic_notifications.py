@@ -291,6 +291,7 @@ async def notify_rejected(
     reason: str | None,
     silent: bool,
 ) -> None:
+    """``reason`` is HTML (``get_html_text``) — inserted as-is; callers with plain text must escape it."""
     topic_id = await _get_topic_id(session, sub)
     if topic_id is None:
         return
@@ -300,7 +301,7 @@ async def notify_rejected(
         text = TOPIC_NOTIFY_REJECTED.format(
             mod=_mod_display(moderator),
             sub_id=sub.id,
-            reason=html.escape(reason),
+            reason=reason,
         )
     await _send(bot, topic_id, text, sub_id=sub.id)
 
@@ -377,10 +378,11 @@ async def notify_contact_from_viewer(
     sub: Submission,
     text: str,
 ) -> None:
+    """``text`` is HTML (``get_html_text``) — inserted as-is; callers with plain text must escape it."""
     topic_id = await _get_topic_id(session, sub)
     if topic_id is None:
         return
-    msg = TOPIC_CONTACT_FROM_VIEWER.format(text=html.escape(text))
+    msg = TOPIC_CONTACT_FROM_VIEWER.format(text=text)
     await _send(bot, topic_id, msg, sub_id=sub.id)
 
 
@@ -405,7 +407,10 @@ async def notify_direct_from_viewer(
     user: User,
     text: str,
 ) -> None:
-    """Notify the author's forum topic about their reply on the direct channel."""
+    """Notify the author's forum topic about their reply on the direct channel.
+
+    ``text`` is HTML (``get_html_text``) — inserted as-is; callers with plain text must escape it.
+    """
     topic = await get_user_topic(session, user.id)
     if topic is None:
         return

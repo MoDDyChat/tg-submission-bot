@@ -102,8 +102,8 @@ async def build_author_card(session: AsyncSession, user: User) -> str:
         first_seen = msg.AUTHOR_CARD_FIRST_SEEN_NEVER
 
     if user.is_banned:
-        # ban_reason may already contain HTML (see handlers/moderator/ban.py) — passed as-is.
-        ban_line = msg.AUTHOR_CARD_BAN_LINE.format(reason=user.ban_reason or "—")
+        # ban_reason is plain text — escaped once here (legacy HTML rows are shown escaped, safely).
+        ban_line = msg.AUTHOR_CARD_BAN_LINE.format(reason=html.escape(user.ban_reason or "—"))
     else:
         ban_line = msg.AUTHOR_CARD_NO_BAN_LINE
 

@@ -82,7 +82,15 @@ async def handle_contact_start(
     prompt = await callback.message.answer(
         msg.CONTACT_PROMPT.format(sub_id=callback_data.sub_id)
     )
-    await state.update_data(contact_sub_id=callback_data.sub_id, prompt_message_id=prompt.message_id)
+    update: dict = {
+        "contact_sub_id": callback_data.sub_id,
+        "prompt_message_id": prompt.message_id,
+    }
+    # /cancel reverts to the post under review: keep the open review's sub_id
+    # so a stale contact button of another post cannot hijack its preview.
+    if (await state.get_data()).get("sub_id") is None:
+        update["sub_id"] = callback_data.sub_id
+    await state.update_data(**update)
     await callback.answer()
 
 

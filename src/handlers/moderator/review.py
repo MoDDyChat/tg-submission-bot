@@ -17,6 +17,7 @@ from db.queries import get_submission_with_user, get_user_by_id
 from keyboards.callbacks import SubmissionCB
 from services import edit_lock, topics
 from states.moderator import ModeratorReview
+from utils.formatting import user_mention
 
 from ._helpers import TERMINAL_STATUSES, _delete_tracked_messages, _send_submission_view
 from .management import show_moderator_home
@@ -79,10 +80,7 @@ async def cmd_start_review(
     )
     if not acquired:
         owner = await get_user_by_id(session, lock_owner_id)
-        owner_display = (
-            f"@{owner.username}" if owner and owner.username
-            else (owner.full_name if owner else f"id:{lock_owner_id}")
-        )
+        owner_display = user_mention(owner) if owner else f"id:{lock_owner_id}"
         await message.answer(
             msg.MODERATOR_POST_LOCKED.format(sub_id=sub_id, mod=owner_display)
         )

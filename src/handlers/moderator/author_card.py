@@ -147,9 +147,10 @@ async def handle_ban_reason(
         await state.clear()
         return
 
+    reason = message.text
     reason_html = get_html_text(message)
     try:
-        banned = await ban_user(session, user_id, reason_html)
+        banned = await ban_user(session, user_id, reason)
     except CannotBanModeratorError:
         # Race with a concurrent role grant — same handling as handlers/moderator/ban.py.
         # Rollback first: ban_user holds FOR UPDATE on the user row, and the
@@ -169,7 +170,7 @@ async def handle_ban_reason(
 
     target = await get_user_by_id(session, user_id)
     display = user_mention(target) if target else f"id:{user_id}"
-    logger.info("Пользователь id:%d заблокирован с карточки автора. Причина: %s", user_id, reason_html)
+    logger.info("Пользователь id:%d заблокирован с карточки автора. Причина: %s", user_id, reason)
 
     await admin_notifications.notify_admins(
         message.bot, session,

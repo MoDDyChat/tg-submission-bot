@@ -141,8 +141,8 @@ async def test_build_author_card_escapes_name(monkeypatch) -> None:
     assert "<b>hack</b>" not in text
 
 
-async def test_build_author_card_does_not_escape_ban_reason_html(monkeypatch) -> None:
-    """ban_reason may already contain HTML markup (moderator can format it) — passed as-is."""
+async def test_build_author_card_escapes_ban_reason(monkeypatch) -> None:
+    """ban_reason is plain text; legacy HTML rows are shown escaped."""
     user = make_user(user_id=1, is_banned=True, ban_reason="<i>ban reason</i>")
     stats = _make_stats()
     monkeypatch.setattr(author_card, "get_author_stats", AsyncMock(return_value=stats))
@@ -151,8 +151,8 @@ async def test_build_author_card_does_not_escape_ban_reason_html(monkeypatch) ->
     session = AsyncMock()
     text = await author_card.build_author_card(session, user)
 
-    assert "<i>ban reason</i>" in text
-    assert "&lt;i&gt;" not in text
+    assert "&lt;i&gt;ban reason&lt;/i&gt;" in text
+    assert "<i>ban reason</i>" not in text
 
 
 # ---------------------------------------------------------------------------

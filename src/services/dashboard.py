@@ -42,6 +42,7 @@ from db.queries import (
     count_submissions_by_status,
     get_system_message,
     get_user_by_id,
+    get_user_by_telegram_id,
     list_dead_publications,
     upsert_system_message,
 )
@@ -89,7 +90,13 @@ async def _build_locks_block(session: AsyncSession) -> str:
 
     lines = [msg.DASHBOARD_LOCKS_HEADER]
     for lock in locks[:_MAX_LOCK_LINES]:
-        owner = await get_user_by_id(session, lock.moderator_id)
+        # Management locks are keyed by telegram_id (see
+        # handlers/moderator/__init__.py::_cancel_management); submission locks
+        # store the internal DB id.
+        if lock.resource_type == "management":
+            owner = await get_user_by_telegram_id(session, lock.moderator_id)
+        else:
+            owner = await get_user_by_id(session, lock.moderator_id)
         mod = user_mention(owner) if owner else f"id:{lock.moderator_id}"
         if lock.resource_type == "submission":
             lines.append(msg.DASHBOARD_LOCK_SUBMISSION.format(mod=mod, sub_id=lock.resource_id))

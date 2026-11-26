@@ -157,11 +157,61 @@ async def test_locks_block_management_uses_section_label(monkeypatch) -> None:
 
     user = MagicMock()
     user.username = "moderator1"
-    monkeypatch.setattr(dashboard, "get_user_by_id", AsyncMock(return_value=user))
+    monkeypatch.setattr(dashboard, "get_user_by_telegram_id", AsyncMock(return_value=user))
 
     block = await dashboard._build_locks_block(session)
 
     assert "Пресеты тегов" in block
+
+
+async def test_locks_block_management_owner_looked_up_by_telegram_id(monkeypatch) -> None:
+    """Management locks store telegram_id in moderator_id, not the DB id."""
+    session = AsyncMock()
+    lock = _make_lock("management", "presets", moderator_id=555)
+    locks_result = MagicMock()
+    locks_result.scalars.return_value.all.return_value = [lock]
+    session.execute = AsyncMock(return_value=locks_result)
+
+    right = MagicMock()
+    right.username = "rightmod"
+    by_telegram = AsyncMock(return_value=right)
+    monkeypatch.setattr(dashboard, "get_user_by_telegram_id", by_telegram)
+
+    wrong = MagicMock()
+    wrong.username = "wrongmod"
+    by_id = AsyncMock(return_value=wrong)
+    monkeypatch.setattr(dashboard, "get_user_by_id", by_id)
+
+    block = await dashboard._build_locks_block(session)
+
+    by_telegram.assert_awaited_once_with(session, 555)
+    by_id.assert_not_awaited()
+    assert "@rightmod" in block
+    assert "wrongmod" not in block
+
+
+async def test_locks_block_submission_owner_looked_up_by_db_id(monkeypatch) -> None:
+    """Submission locks keep resolving the owner through the internal DB id."""
+    session = AsyncMock()
+    lock = _make_lock("submission", "42", moderator_id=777)
+    locks_result = MagicMock()
+    locks_result.scalars.return_value.all.return_value = [lock]
+    session.execute = AsyncMock(return_value=locks_result)
+
+    owner = MagicMock()
+    owner.username = "submod"
+    by_id = AsyncMock(return_value=owner)
+    monkeypatch.setattr(dashboard, "get_user_by_id", by_id)
+
+    by_telegram = AsyncMock()
+    monkeypatch.setattr(dashboard, "get_user_by_telegram_id", by_telegram)
+
+    block = await dashboard._build_locks_block(session)
+
+    by_id.assert_awaited_once_with(session, 777)
+    by_telegram.assert_not_awaited()
+    assert "@submod" in block
+    assert "#42" in block
 
 
 # ---------------------------------------------------------------------------

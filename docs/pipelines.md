@@ -172,6 +172,8 @@ Two independent, non-overlapping reply channels — a viewer's reply always disa
 3. The viewer replies with **reply** text to the bot's message → the `IsModeratorReply` filter intercepts the reply → the bot extracts `sub_id` from the text (regex `msg.VIEWER_REPLY_PATTERN` = `поста #(\d+)` from `core/messages.py`) and posts it to the author's forum topic (`topic_notifications.notify_contact_from_viewer`)
 4. If the viewer replies with a media file, the bot rejects it with a hint (media replies are not supported)
 
+`handle_contact_start` records the post's `sub_id` in the FSM (only when no other review is open, so a stale contact button of another post cannot hijack the preview), which routes `/cancel` in the composer through the sub-state branch: it extends the lock, deletes only the prompt and returns to `viewing_post` with media and action buttons intact.
+
 **Direct channel** (no submission involved, `messages.submission_id` NULL, `target_user_id` set): reachable from the author card's «Написать» (`AuthorCardCB` action `contact`) rather than from a specific post — for authors with no open submission, or messages unrelated to any post.
 1. The moderator taps «Написать» on an author's card → enters text → `handlers/contact.py::deliver_direct_message` sends it tagged «Сообщение от модерации» (`MODERATOR_DIRECT_MESSAGE_TO_VIEWER`)
 2. The viewer replies with **reply** text → `IsDirectModeratorReply` matches on `msg.DIRECT_REPLY_PATTERN` = `Сообщение от модерации` (checked *before* the submission pattern, since a moderator's direct message could itself quote «поста #NN» inside forwarded text) → posted to the author's forum topic (`topic_notifications.notify_direct_from_viewer`)

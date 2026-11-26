@@ -11,6 +11,7 @@ A Telegram bot for a creative content submission system (art, animations, video,
 ## Инварианты
 
 - **`services/topics.py` — единственная точка контакта с форумными топиками.** Создание/переименование/закрытие топика, карточки постов и их синхронизация идут только через этот сервис; прямые вызовы `create_forum_topic` / `edit_forum_topic` / правка карточек из хендлеров расходятся с outbox-версионированием (`title_sync_version`) и с self-heal по `card_rendered_hash`, из-за чего карточка или заголовок навсегда застревают в старом состоянии.
+- **HTML-экранирование: escape ровно один раз, на границе типа.** Текст, полученный из `get_html_text()` (сущности Telegram → HTML), вставляется в `parse_mode=HTML` сообщение как есть: `notify_rejected` / `notify_contact_from_viewer` / `notify_direct_from_viewer` (`services/topic_notifications.py`) не экранируют свой `reason`/`text` — вызывающий код передаёт уже готовый HTML. Обычный текст (например, `users.ban_reason` — хранится plain, старые HTML-записи не мигрируются) экранируется один раз при показе (`services/author_card.py`, `handlers/moderator/viewer.py`); второй `html.escape` превращает `<b>` в видимый `&lt;b&gt;`.
 
 ---
 

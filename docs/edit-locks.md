@@ -38,6 +38,8 @@ Optimistic locks (edit locks) prevent two moderators from editing the same resou
 
 Locks are **forcibly released** only when a moderator is fully demoted: `remove_moderator()` calls `release_moderator_locks()`, which deletes every lock held by that user — both `submission` locks (keyed on `moderator_id = User.id`) and `management` locks (keyed on `moderator_id = telegram_id`). The affected submission cards are then repainted in their own short sessions after the role-change transaction commits (see `services/roles.py`, `repaint_released_cards`). `revoke_admin()` leaves the target's locks untouched — the user remains a moderator, so their ongoing edit sessions keep working.
 
+The same split applies wherever a lock owner is resolved for display: `services/dashboard.py::_build_locks_block` looks the owner up via `get_user_by_telegram_id` for `management` locks and via `get_user_by_id` for `submission` locks.
+
 ---
 
 ## API (`services/edit_lock.py`)
@@ -140,6 +142,8 @@ The behavior of the `/cancel` command depends on the current FSM state:
 **Key principle:** leaving a sub-state (`/cancel`) does NOT release the lock — the moderator
 remains the post's "owner". Only leaving `viewing_post` (or closing via "Close")
 releases the lock.
+
+The «Связаться с автором» composer (`ContactViewer.writing_message`) counts as a sub-state: `handle_contact_start` stores the post's `sub_id` in FSM, so `/cancel` there extends the lock and returns to `viewing_post` with the media preview and action buttons kept. If a contact button of another post is pressed while a review is already open, the open post's `sub_id` is left untouched, so `/cancel` reverts to the post the moderator actually has open.
 
 ---
 
